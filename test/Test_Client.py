@@ -1,9 +1,10 @@
 import sys
 import os
-from Client.Client import Client
 
 # Adds CommNode folder to Python search paths
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+
+from Client.Client import Client
 
 def test_client():
     # Creating the client object

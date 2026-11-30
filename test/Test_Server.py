@@ -1,9 +1,10 @@
 import sys
 import os
-from Server.Server import Server
 
 # Adds CommNode folder to Python search paths
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+
+from Server.Server import Server
 
 def test_server():
     # Creating the server object
