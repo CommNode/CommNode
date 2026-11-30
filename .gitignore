@@ -1,1 +1,3 @@
 /.venv
+/Client/__pycache__
+/Server/__pychache__

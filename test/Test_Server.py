@@ -1,7 +1,6 @@
 import sys
 import os
 
-# Adds CommNode folder to Python search paths
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from Server.Server import Server
