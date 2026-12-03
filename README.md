@@ -20,9 +20,8 @@ CommNode/
 │   └── Get_IP_Address.py   # Contiene il codice per ottenere l'indirizzo IP del PC indipendentemente dall'OS
 │
 ├── GUI/
-│   ├── assets/
-│   │   └── style.css       # Icone, immagini, temi o fogli di stile
 │   ├── Components/
+│   │   ├── style.py        # Configurazione centralizzata per gli elementi grafici
 │   │   └── widgets.py      # Widget riutilizzabili (es. Bottoni, indicatori di stato, chat box)
 │   ├── Client_GUI.py       # Finestra principale e controlli per il client
 │   └── Server_GUI.py       # Pannello di controllo, log e stato per il Server
@@ -35,6 +34,8 @@ CommNode/
 ├── LICENSE
 ├── CODE_OF_CONDUCT.md
 ├── CONTRIBUTING.md
+├── main.py                 # Punto di ingresso ufficiale del progetto
+├── README.md               # Documentazione del progetto
 └── SECURITY.md
 ```
 
