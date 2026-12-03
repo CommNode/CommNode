@@ -24,7 +24,6 @@ class Server:
         self.server.bind((self.ip, self.port))
         self.server.listen()
         self.server.settimeout(1.0)
-        print("Server listening...")
 
     """
     2. Function that accepts N client connections:
