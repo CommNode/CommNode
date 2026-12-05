@@ -18,6 +18,14 @@ CommNode/
 │   ├── __init__.py         # File di inizializzazione package (vuoto)
 │   ├── Client.py           # Contiene la classe che gestisce il Client
 │   └── Get_IP_Address.py   # Contiene il codice per ottenere l'indirizzo IP del PC indipendentemente dall'OS
+│
+├── GUI/
+│   ├── Components/
+│   │   ├── style.py        # Configurazione centralizzata per gli elementi grafici
+│   │   └── widgets.py      # Widget riutilizzabili (es. Bottoni, indicatori di stato, chat box)
+│   ├── Client_GUI.py       # Finestra principale e controlli per il client
+│   └── Server_GUI.py       # Pannello di controllo, log e stato per il Server
+│
 ├── Server/                 # Package Python per il Server
 │   ├── __init__.py         # File di inizializzazione package (vuoto)
 │   └── Server.py           # Contiene la classe che gestisce il Server
@@ -26,6 +34,8 @@ CommNode/
 ├── LICENSE
 ├── CODE_OF_CONDUCT.md
 ├── CONTRIBUTING.md
+├── main.py                 # Punto di ingresso ufficiale del progetto
+├── README.md               # Documentazione del progetto
 └── SECURITY.md
 ```
 

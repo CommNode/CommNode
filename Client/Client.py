@@ -22,29 +22,23 @@ class Client:
         self.connected = True
 
     """
-    2. Function that starts receiving the
-       messages from the server (welcome, instruction, messages
-       from other clients).
-       
-       Return immediately, so you can continue with send_messages().
+    2. Function that starts receiving messages from the server
     """
-    def reception_message(self):
-        thread = threading.Thread(target=self._listen_server, daemon=True)
+    def reception_message(self, callback_msg):
+        thread = threading.Thread(target=self._listen_server, args=(callback_msg,), daemon=True)
         thread.start()
 
     """
     Function executed by the receiving thread:
-        Accumulate data into a buffer and print a message
-        for each line(delimiter \\n)
+        Accumulate data into a buffer and handle line by line
     """
-    def _listen_server(self):
+    def _listen_server(self, callback_msg):
         buffer = ""
 
         try:
             while self.connected:
                 data = self.client.recv(1024)
 
-                # empty recv: server closed connection
                 if not data:
                     break
 
@@ -52,48 +46,38 @@ class Client:
 
                 while "\n" in buffer:
                     line, buffer = buffer.split("\n", 1)
-                    # print with flush=True to make sure the message
-                    # appear immediately and with a clean line before the next prompt
-                    print(line, flush=True)
+                    if line.strip():
+                        callback_msg(line)
         except OSError:
-            pass  # Socket closed locally or connection lost
+            pass
         finally:
             if self.connected:
-                print("\nConnection closed by server! Press Enter to exit.")
+                callback_msg("Connessione chiusa dal server!")
             self.connected = False
 
     """
-    3. Function for reading user message
-       to be sent to the server, with control to verify
-       the desire to disconnect from the server
+    3. Function for reading user message to be sent to the server
     """
-    def send_message(self):
+    def send_message(self, message_to_send):
+        if not self.connected:
+            return False
+
+        if not message_to_send.strip():
+            return False
+
         try:
-            while self.connected:
-                message_to_send = input()
+            self.client.sendall(message_to_send.encode() + b"\n")
+            return True
+        except OSError:
+            return False
 
-                # If the server dropped while writing, you exit
-                if not self.connected:
-                    break
-
-                if len(message_to_send.strip()) == 0:
-                    print("Error: Message cannot be empty!")
-                    continue
-
-                try:
-                    self.client.send(message_to_send.encode())
-                except OSError:
-                    print("Error sending message!")
-                    break
-
-                if message_to_send.strip().lower() == "exit":
-                    break
-        finally:
-            self.connected = False
-
-            try:
-                self.client.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-
+    def disconnect(self):
+        self.connected = False
+        try:
+            self.client.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
             self.client.close()
+        except OSError:
+            pass

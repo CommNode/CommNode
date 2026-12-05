@@ -13,6 +13,9 @@ class Server:
         self.in_execution = True
         self.ip = "0.0.0.0"
         self.port = 5000
+        # Callback opzionali per aggiornare la GUI
+        self.on_log = None
+        self.on_client_update = None
 
     """
     1. Function to be able to create and listen
@@ -24,7 +27,6 @@ class Server:
         self.server.bind((self.ip, self.port))
         self.server.listen()
         self.server.settimeout(1.0)
-        print("Server listening...")
 
     """
     2. Function that accepts N client connections:
@@ -43,6 +45,11 @@ class Server:
                 with self.lock:
                     self.client_connected[conn] = addr
 
+                if self.on_log:
+                    self.on_log(f"Nuova connessione da {addr[0]}:{addr[1]}")
+                if self.on_client_update:
+                    self.on_client_update()
+
                 thread = threading.Thread(
                     target=self.manage_client,
                     args=(conn, addr),
@@ -52,7 +59,6 @@ class Server:
         except KeyboardInterrupt:
             print("\nUser-interrupted server!")
         except Exception as e:
-            # Other unexpected exceptions are logged but do not block the shutdown
             print(f"Unexpected error in server: {e}")
         finally:
             self.close_server()
@@ -64,15 +70,8 @@ class Server:
     """
     def manage_client(self, conn, addr):
         try:
-            print(f"Client connected with the address {addr}")
-
-            """
-            Initial welcome message and instruction
-            on how to log out of the server
-            """
             conn.sendall(
-                "Welcome to CommNode!\n"
-                "Write exit to log out of the server!\n".encode()
+                "Welcome to CommNode!\n".encode()
             )
 
             while True:
@@ -82,22 +81,28 @@ class Server:
                 if not message:
                     break
 
-                # Voluntary client disconnection from the server
-                if message.lower() == "exit":
-                    print(f"The client with IP {addr} has disconnected from the server!", flush=True)
-                    break
-
                 # I forward the message to other clients
-                self.broadcast(f"\n{addr[0]}:{addr[1]} > {message}\n", conn)
+                self.broadcast(f"{addr[0]}:{addr[1]} > {message}\n", conn)
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
-            print(f"Lost connection with client {addr}")
+            if self.on_log:
+                self.on_log(f"Perdita di connessione con il client {addr[0]}:{addr[1]}")
         except Exception as e:
-            print(f"Error with client {addr}: {e}")
+            if self.on_log:
+                self.on_log(f"Errore con il client {addr[0]}:{addr[1]}: {e}")
         finally:
             # Removing the client from the shared structure
             with self.lock:
                 self.client_connected.pop(conn, None)
-            conn.close()
+
+            if self.on_log:
+                self.on_log(f"Disconnessione client: {addr[0]}:{addr[1]}")
+            if self.on_client_update:
+                self.on_client_update()
+
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     """
     4. Function that sends a message to everyone
@@ -113,7 +118,7 @@ class Server:
             try:
                 client.sendall(message.encode())
             except OSError:
-                pass  # Client already dropped: will be removed from its thread
+                pass
 
     """
     5. Function for orderly server closure
@@ -129,5 +134,11 @@ class Server:
                     pass
             self.client_connected.clear()
 
-        self.server.close()
-        print("Closed server.")
+        if self.server:
+            try:
+                self.server.close()
+            except Exception:
+                pass
+        
+        if self.on_client_update:
+            self.on_client_update()
