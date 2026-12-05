@@ -3,11 +3,20 @@ import sys
 import threading
 import socket
 import tkinter as tk
-from tkinter import scrolledtext, messagebox
+from tkinter import messagebox
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from Server.Server import Server
+from GUI.Components.style import (
+    FONT_TITLE,
+    FONT_NORMAL,
+    FONT_BOLD,
+    COLOR_SUCCESS,
+    COLOR_ERROR,
+    COLOR_TEXT_MAIN
+)
+from GUI.Components.widgets import ChatScrolledText, ClientListArea
 
 
 class Server_GUI:
@@ -28,13 +37,13 @@ class Server_GUI:
         main_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
 
         # Pannello di controllo in alto
-        control_frame = tk.LabelFrame(main_frame, text="Controllo Server", font=("Arial", 12))
+        control_frame = tk.LabelFrame(main_frame, text="Controllo Server", font=FONT_TITLE)
         control_frame.pack(fill=tk.X, pady=5)
 
         # Porta
-        tk.Label(control_frame, text="Porta:").pack(side=tk.LEFT, padx=5)
+        tk.Label(control_frame, text="Porta:", font=FONT_NORMAL).pack(side=tk.LEFT, padx=5)
         self.port_var = tk.StringVar(value="5000")
-        self.port_entry = tk.Entry(control_frame, textvariable=self.port_var, width=8)
+        self.port_entry = tk.Entry(control_frame, textvariable=self.port_var, width=8, font=FONT_NORMAL)
         self.port_entry.pack(side=tk.LEFT, padx=5)
 
         # Bottoni Start/Stop
@@ -42,9 +51,9 @@ class Server_GUI:
             control_frame,
             text="Avvia server",
             command=self.avvia_server,
-            bg="green",
+            bg=COLOR_SUCCESS,
             fg="white",
-            font=("Arial", 10, "bold")
+            font=FONT_BOLD
         )
         self.btn_start.pack(side=tk.LEFT, padx=15)
 
@@ -52,35 +61,33 @@ class Server_GUI:
             control_frame,
             text="Ferma server",
             command=self.fermati_server,
-            bg="red",
+            bg="gray",
             fg="white",
             state="disabled",
-            font=("Arial", 10, "bold")
+            font=FONT_BOLD
         )
         self.btn_stop.pack(side=tk.LEFT, padx=5)
 
         # Label stato
-        self.label_stato = tk.Label(control_frame, text="Spento", fg="red", font=("Arial", 10, "bold"))
+        self.label_stato = tk.Label(control_frame, text="Spento", fg=COLOR_ERROR, font=FONT_BOLD)
         self.label_stato.pack(side=tk.RIGHT, padx=20)
 
-        # Area log messaggi
-        log_label = tk.Label(main_frame, text="Log server", font=("Arial", 10))
+        # Area log messaggi (usa il widget personalizzato)
+        log_label = tk.Label(main_frame, text="Log server", font=FONT_NORMAL)
         log_label.pack(anchor=tk.W, pady=5)
 
-        self.log_area = scrolledtext.ScrolledText(main_frame, height=15, font=("Consolas", 9))
+        self.log_area = ChatScrolledText(main_frame, height=15)
         self.log_area.pack(fill=tk.BOTH, expand=True, pady=5)
-        self.log_area.config(state="disabled")
 
         # Frame client connessi
-        client_frame = tk.LabelFrame(main_frame, text="Client connessi", font=("Arial", 12))
+        client_frame = tk.LabelFrame(main_frame, text="Client connessi", font=FONT_TITLE)
         client_frame.pack(fill=tk.BOTH, expand=True, pady=5)
 
-        self.client_list_label = tk.Label(client_frame, text="Nessun client connesso", font=("Arial", 10, "bold"))
+        self.client_list_label = tk.Label(client_frame, text="Nessun client connesso", font=FONT_BOLD)
         self.client_list_label.pack(anchor=tk.W, padx=5, pady=5)
 
-        self.client_list_area = scrolledtext.ScrolledText(client_frame, height=6, font=("Consolas", 9))
+        self.client_list_area = ClientListArea(client_frame, height=6)
         self.client_list_area.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
-        self.client_list_area.config(state="disabled")
 
         # Variabili interne
         self.server_thread = None
@@ -88,27 +95,23 @@ class Server_GUI:
 
     def log(self, message):
         """Aggiunge un messaggio all'area log senza righe vuote superflue."""
-        self.log_area.config(state="normal")
-        self.log_area.insert(tk.END, message.strip() + "\n")
-        self.log_area.see(tk.END)
-        self.log_area.config(state="disabled")
+        self.log_area.append_message(message.strip() + "\n")
 
     def update_client_list(self):
         """Aggiorna la lista dei client connessi e il contatore in alto."""
-        self.client_list_area.config(state="normal")
-        self.client_list_area.delete(1.0, tk.END)
-
         with self.server.lock:
             count = len(self.server.client_connected)
             if count > 0:
-                self.client_list_label.config(text=f"Client attualmente connessi: {count}", fg="green")
-                for addr in self.server.client_connected.values():
-                    self.client_list_area.insert(tk.END, f"• {addr[0]}:{addr[1]}\n")
+                self.client_list_label.config(
+                    text=f"Client attualmente connessi: {count}",
+                    fg=COLOR_SUCCESS
+                )
             else:
-                self.client_list_label.config(text="Nessun client connesso", fg="black")
-                self.client_list_area.insert(tk.END, "In attesa di connessioni...")
-
-        self.client_list_area.config(state="disabled")
+                self.client_list_label.config(
+                    text="Nessun client connesso",
+                    fg=COLOR_TEXT_MAIN
+                )
+            self.client_list_area.update_clients(self.server.client_connected)
 
     def avvia_server(self):
         """Avvia il server in un thread separato."""
@@ -129,12 +132,10 @@ class Server_GUI:
         self.server.server = None
 
         self.btn_start.config(state="disabled", bg="gray")
-        self.btn_stop.config(state="normal", bg="red")
-        self.label_stato.config(text="In ascolto", fg="green")
-        
-        self.log_area.config(state="normal")
-        self.log_area.delete(1.0, tk.END)
-        self.log_area.config(state="disabled")
+        self.btn_stop.config(state="normal", bg=COLOR_ERROR)
+        self.label_stato.config(text="In ascolto", fg=COLOR_SUCCESS)
+
+        self.log_area.clear()
         self.update_client_list()
 
         self.server_thread = threading.Thread(
@@ -181,9 +182,9 @@ class Server_GUI:
 
     def _after_server_stop(self):
         self.running = False
-        self.btn_start.config(state="normal", bg="green")
+        self.btn_start.config(state="normal", bg=COLOR_SUCCESS)
         self.btn_stop.config(state="disabled", bg="gray")
-        self.label_stato.config(text="Spento", fg="red")
+        self.label_stato.config(text="Spento", fg=COLOR_ERROR)
         self.log("Server fermato.")
         self.update_client_list()
 

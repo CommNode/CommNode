@@ -45,7 +45,6 @@ class Server:
                 with self.lock:
                     self.client_connected[conn] = addr
 
-                # Notifica il log e aggiorna la GUI dei client connessi
                 if self.on_log:
                     self.on_log(f"Nuova connessione da {addr[0]}:{addr[1]}")
                 if self.on_client_update:
@@ -71,13 +70,8 @@ class Server:
     """
     def manage_client(self, conn, addr):
         try:
-            """
-            Initial welcome message and instruction
-            on how to log out of the server
-            """
             conn.sendall(
-                "Welcome to CommNode!\n"
-                "Write exit to log out of the server!\n".encode()
+                "Welcome to CommNode!\n".encode()
             )
 
             while True:
@@ -85,12 +79,6 @@ class Server:
 
                 # Client disconnected abruptly or empty string
                 if not message:
-                    break
-
-                # Voluntary client disconnection from the server
-                if message.lower() == "exit":
-                    if self.on_log:
-                        self.on_log(f"Il client con IP {addr[0]}:{addr[1]} si è disconnesso.")
                     break
 
                 # I forward the message to other clients
