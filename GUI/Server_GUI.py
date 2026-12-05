@@ -1,209 +1,98 @@
-import os
-import sys
-import threading
-import socket
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import messagebox, ttk
+import sys
+import os
 
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
-
-from Server.Server import Server
-from GUI.Components.style import (
-    FONT_TITLE,
-    FONT_NORMAL,
-    FONT_BOLD,
-    COLOR_SUCCESS,
-    COLOR_ERROR,
-    COLOR_TEXT_MAIN
-)
-from GUI.Components.widgets import ChatScrolledText, ClientListArea
-
+# Importa le funzioni dal database
+from DB.connection import ottieni_tutti_gli_utenti, elimina_utente
+from GUI.Components.style import FONT_TITLE, FONT_NORMAL, FONT_BOLD, COLOR_SUCCESS, COLOR_ERROR, COLOR_INFO
 
 class Server_GUI:
     def __init__(self):
-        # 1. Inizializzazione dell'oggetto server e collegamento dei callback GUI
-        self.server = Server()
-        self.server.on_log = lambda msg: self.window_server.after(0, lambda: self.log(msg))
-        self.server.on_client_update = lambda: self.window_server.after(0, self.update_client_list)
-
-        # 2. Creazione della finestra ed i widget
-        self.window_server = tk.Tk()
-        self.window_server.title("Server - CommNode")
-        self.window_server.geometry("1000x800")
-        self.window_server.protocol("WM_DELETE_WINDOW", self.on_closing)
-
-        # Frame principale
-        main_frame = tk.Frame(self.window_server)
-        main_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-
-        # Pannello di controllo in alto
-        control_frame = tk.LabelFrame(main_frame, text="Controllo Server", font=FONT_TITLE)
-        control_frame.pack(fill=tk.X, pady=5)
-
-        # Porta
-        tk.Label(control_frame, text="Porta:", font=FONT_NORMAL).pack(side=tk.LEFT, padx=5)
-        self.port_var = tk.StringVar(value="5000")
-        self.port_entry = tk.Entry(control_frame, textvariable=self.port_var, width=8, font=FONT_NORMAL)
-        self.port_entry.pack(side=tk.LEFT, padx=5)
-
-        # Bottoni Start/Stop
-        self.btn_start = tk.Button(
-            control_frame,
-            text="Avvia server",
-            command=self.avvia_server,
-            bg=COLOR_SUCCESS,
-            fg="white",
-            font=FONT_BOLD
-        )
-        self.btn_start.pack(side=tk.LEFT, padx=15)
-
-        self.btn_stop = tk.Button(
-            control_frame,
-            text="Ferma server",
-            command=self.fermati_server,
-            bg="gray",
-            fg="white",
-            state="disabled",
-            font=FONT_BOLD
-        )
-        self.btn_stop.pack(side=tk.LEFT, padx=5)
-
-        # Label stato
-        self.label_stato = tk.Label(control_frame, text="Spento", fg=COLOR_ERROR, font=FONT_BOLD)
-        self.label_stato.pack(side=tk.RIGHT, padx=20)
-
-        # Area log messaggi (usa il widget personalizzato)
-        log_label = tk.Label(main_frame, text="Log server", font=FONT_NORMAL)
-        log_label.pack(anchor=tk.W, pady=5)
-
-        self.log_area = ChatScrolledText(main_frame, height=15)
-        self.log_area.pack(fill=tk.BOTH, expand=True, pady=5)
-
-        # Frame client connessi
-        client_frame = tk.LabelFrame(main_frame, text="Client connessi", font=FONT_TITLE)
-        client_frame.pack(fill=tk.BOTH, expand=True, pady=5)
-
-        self.client_list_label = tk.Label(client_frame, text="Nessun client connesso", font=FONT_BOLD)
-        self.client_list_label.pack(anchor=tk.W, padx=5, pady=5)
-
-        self.client_list_area = ClientListArea(client_frame, height=6)
-        self.client_list_area.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
-
-        # Variabili interne
-        self.server_thread = None
-        self.running = False
-
-    def log(self, message):
-        """Aggiunge un messaggio all'area log senza righe vuote superflue."""
-        self.log_area.append_message(message.strip() + "\n")
-
-    def update_client_list(self):
-        """Aggiorna la lista dei client connessi e il contatore in alto."""
-        with self.server.lock:
-            count = len(self.server.client_connected)
-            if count > 0:
-                self.client_list_label.config(
-                    text=f"Client attualmente connessi: {count}",
-                    fg=COLOR_SUCCESS
-                )
-            else:
-                self.client_list_label.config(
-                    text="Nessun client connesso",
-                    fg=COLOR_TEXT_MAIN
-                )
-            self.client_list_area.update_clients(self.server.client_connected)
-
-    def avvia_server(self):
-        """Avvia il server in un thread separato."""
-        try:
-            port = int(self.port_var.get())
-        except ValueError:
-            messagebox.showerror("Errore", "Porta non valida. Inserisci un numero intero.")
-            return
-
-        self.running = True
-        self.server.port = port
-        self.server.ip = "0.0.0.0"
-
-        with self.server.lock:
-            self.server.client_connected.clear()
-
-        self.server.in_execution = True
-        self.server.server = None
-
-        self.btn_start.config(state="disabled", bg="gray")
-        self.btn_stop.config(state="normal", bg=COLOR_ERROR)
-        self.label_stato.config(text="In ascolto", fg=COLOR_SUCCESS)
-
-        self.log_area.clear()
-        self.update_client_list()
-
-        self.server_thread = threading.Thread(
-            target=self._run_server_thread,
-            daemon=True
-        )
-        self.server_thread.start()
-
-    def _run_server_thread(self):
-        """Esegue il ciclo di accettazione connessioni in un thread."""
-        try:
-            self.server.initialize_server()
-            self.window_server.after(0, lambda: self.log("Server socket creato e configurato."))
-            while self.running:
-                try:
-                    conn, addr = self.server.server.accept()
-                    self.window_server.after(0, lambda a=addr: self.log(f"Nuova connessione da {a[0]}:{a[1]}"))
-                    with self.server.lock:
-                        self.server.client_connected[conn] = addr
-                    self.window_server.after(0, self.update_client_list)
-
-                    client_thread = threading.Thread(
-                        target=self.server.manage_client,
-                        args=(conn, addr),
-                        daemon=True
-                    )
-                    client_thread.start()
-                except socket.timeout:
-                    continue
-                except OSError:
-                    break
-                except Exception as e:
-                    if self.running:
-                        self.window_server.after(0, lambda err=e: self.log(f"Errore accettazione: {err}"))
-                    break
-        except Exception as e:
-            self.window_server.after(0, lambda err=e: self.log(f"Errore avvio server: {err}"))
-        finally:
-            self.finalize_server()
-
-    def finalize_server(self):
-        """Ripristina l'interfaccia dopo la chiusura del server."""
-        self.window_server.after(0, self._after_server_stop)
-
-    def _after_server_stop(self):
-        self.running = False
-        self.btn_start.config(state="normal", bg=COLOR_SUCCESS)
-        self.btn_stop.config(state="disabled", bg="gray")
-        self.label_stato.config(text="Spento", fg=COLOR_ERROR)
-        self.log("Server fermato.")
-        self.update_client_list()
-
-    def fermati_server(self):
-        """Ferma il server chiudendo il socket e i client attivi."""
-        self.fermata_server()
-
-    def on_closing(self):
-        """Chiamato quando la finestra viene chiusa."""
-        self.fermata_server()
-        self.window_server.destroy()
-
-    def fermata_server(self):
-        """Metodo sicuro per interrompere il server."""
-        self.running = False
-        self.server.close_server()
+        self.root = None
 
     def avvia_grafica(self):
-        self.window_server.mainloop()
+        self.root = tk.Tk()
+        self.root.title("CommNode - Pannello di Amministrazione (Server)")
+        self.root.geometry("700x500")
+        self.root.resizable(False, False)
+
+        # Intestazione
+        header_frame = tk.Frame(self.root, padx=20, pady=15, bg="#1565c0")
+        header_frame.pack(fill=tk.X)
+
+        lbl_title = tk.Label(header_frame, text="Dashboard Server & Gestione Utenti", font=FONT_TITLE, fg="white", bg="#1565c0")
+        lbl_title.pack(anchor=tk.W)
+
+        # Contenitore Principale
+        main_frame = tk.Frame(self.root, padx=20, pady=20)
+        main_frame.pack(fill=tk.BOTH, expand=True)
+
+        tk.Label(main_frame, text="Elenco Utenti Registrati (Client e Amministratori):", font=FONT_BOLD).pack(anchor=tk.W, pady=(0, 10))
+
+        # Tabella (Treeview) per mostrare gli utenti
+        columns = ("Username", "Ruolo", "Stato Ban", "Ultimo Accesso")
+        self.tree = ttk.Treeview(main_frame, columns=columns, show="headings", height=10)
+        
+        for col in columns:
+            self.tree.heading(col, text=col)
+            self.tree.column(col, width=150, anchor=tk.CENTER)
+
+        self.tree.pack(fill=tk.BOTH, expand=True, pady=(0, 15))
+
+        # Pulsanti di gestione
+        btn_frame = tk.Frame(main_frame)
+        btn_frame.pack(fill=tk.X)
+
+        btn_aggiorna = tk.Button(btn_frame, text="Aggiorna Lista", command=self.carica_utenti, bg=COLOR_INFO, fg="white", font=FONT_BOLD)
+        btn_aggiorna.pack(side=tk.LEFT, padx=5)
+
+        btn_elimina = tk.Button(btn_frame, text="Elimina Utente Selezionato", command=self.elimina_selezionato, bg=COLOR_ERROR, fg="white", font=FONT_BOLD)
+        btn_elimina.pack(side=tk.RIGHT, padx=5)
+
+        # Carica i dati iniziali nella tabella
+        self.carica_utenti()
+
+        self.root.mainloop()
+
+    def carica_utenti(self):
+        """Pulisce la tabella e ricarica tutti gli utenti dal database."""
+        for row in self.tree.get_children():
+            self.tree.delete(row)
+
+        utenti = ottieni_tutti_gli_utenti()
+        for utente in utenti:
+            username, ruolo, stato_ban, ultimo_accesso = utente
+            stato_testo = "Bannato" if stato_ban == 1 else "Attivo"
+            ultimo_accesso_str = ultimo_accesso if ultimo_accesso else "Mai"
+            
+            self.tree.insert("", tk.END, values=(username, ruolo.upper(), stato_testo, ultimo_accesso_str))
+
+    def elimina_selezionato(self):
+        """Gestisce l'eliminazione dell'utente selezionato nella tabella con conferma."""
+        selected_item = self.tree.selection()
+        if not selected_item:
+            messagebox.showwarning("Selezione Mancante", "Seleziona un utente dalla lista prima di procedere.")
+            return
+
+        # Estrae lo username dalla riga selezionata
+        item_data = self.tree.item(selected_item)
+        username = item_data['values'][0]
+        ruolo = item_data['values'][1]
+
+        # Richiesta di conferma esplicita
+        conferma = messagebox.askyesno(
+            "Conferma Eliminazione", 
+            f"Sei sicuro di voler eliminare definitivamente l'utente '{username}' ({ruolo})?\nQuesta operazione è irreversibile."
+        )
+
+        if conferma:
+            risultato = elimina_utente(username)
+            if risultato["successo"]:
+                messagebox.showinfo("Successo", risultato["messaggio"])
+                self.carica_utenti()  # Ricarica la tabella
+            else:
+                messagebox.showerror("Errore di Sicurezza", risultato["messaggio"])
 
 
 if __name__ == "__main__":

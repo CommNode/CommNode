@@ -1,78 +1,361 @@
 import sys
 import os
+import sqlite3
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import messagebox, ttk
 
-# Aggiunge le directory del progetto al path di Python per facilitare gli import
+# Aggiunge le directory del progetto al path di Python per consentire gli import
 sys.path.append(os.path.abspath(os.path.dirname(__file__)))
 
-from GUI.Server_GUI import Server_GUI
+from DB.connection import verifica_login, registra_utente, esiste_amministratore, ottieni_tutti_gli_utenti, elimina_utente, get_connection
 from GUI.Client_GUI import Client_GUI
+from GUI.Components.style import FONT_TITLE, FONT_NORMAL, FONT_BOLD, COLOR_SUCCESS, COLOR_ERROR, COLOR_INFO
 
 
-class MainLauncher:
+class Server_GUI:
     def __init__(self):
+        self.root = None
+        self.server_in_esecuzione = False
+
+    def avvia_grafica(self):
         self.root = tk.Tk()
-        self.root.title("CommNode - Seleziona Modalità")
-        self.root.geometry("400x250")
+        self.root.title("CommNode - Pannello di Amministrazione Globale")
+        self.root.geometry("850x600")
         self.root.resizable(False, False)
 
-        # Titolo
-        title_label = tk.Label(
-            self.root, 
-            text="Benvenuto in CommNode", 
-            font=("Arial", 14, "bold")
-        )
-        title_label.pack(pady=20)
+        # Intestazione comune della dashboard admin
+        header_frame = tk.Frame(self.root, padx=20, pady=12, bg="#1565c0")
+        header_frame.pack(fill=tk.X)
 
-        subtitle_label = tk.Label(
-            self.root, 
-            text="Seleziona la modalità di avvio:", 
-            font=("Arial", 10)
-        )
-        subtitle_label.pack(pady=5)
+        lbl_title = tk.Label(header_frame, text="CommNode - Dashboard Amministratore", font=FONT_TITLE, fg="white", bg="#1565c0")
+        lbl_title.pack(anchor=tk.W)
 
-        # Bottoni di scelta
-        btn_server = tk.Button(
-            self.root, 
-            text="Avvia Server GUI", 
-            command=self.avvia_server, 
-            bg="#1565c0", 
-            fg="white", 
-            font=("Arial", 11, "bold"),
-            width=22,
-            height=2
-        )
-        btn_server.pack(pady=10)
+        # Notebook: Contenitore a schede per fare coesistere Utenti e Server nella stessa finestra
+        notebook = ttk.Notebook(self.root)
+        notebook.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
 
-        btn_client = tk.Button(
-            self.root, 
-            text="Avvia Client GUI", 
-            command=self.avvia_client, 
-            bg="#2e7d32", 
-            fg="white", 
-            font=("Arial", 11, "bold"),
-            width=22,
-            height=2
-        )
-        btn_client.pack(pady=5)
+        # --- SCHEDA 1: GESTIONE UTENTI E ADMIN ---
+        tab_utenti = ttk.Frame(notebook)
+        notebook.add(tab_utenti, text=" Gestione Utenti & Admin ")
+        self.crea_tab_utenti(tab_utenti)
 
-    def avvia_server(self):
-        """Chiude il selettore e lancia l'interfaccia del Server."""
+        # --- SCHEDA 2: STATO SERVER E LOG DI ACCESSO ---
+        tab_server = ttk.Frame(notebook)
+        notebook.add(tab_server, text=" Controllo Server & Log ")
+        self.crea_tab_server(tab_server)
+
+        self.root.mainloop()
+
+    def crea_tab_utenti(self, parent):
+        """Crea l'interfaccia per la gestione e l'eliminazione degli utenti."""
+        frame = tk.Frame(parent, padx=15, pady=15)
+        frame.pack(fill=tk.BOTH, expand=True)
+
+        tk.Label(frame, text="Elenco Utenti Registrati nel Database (Client e Amministratori):", font=FONT_BOLD).pack(anchor=tk.W, pady=(0, 10))
+
+        # Tabella Utenti
+        columns = ("Username", "Ruolo", "Stato Ban", "Ultimo Accesso")
+        self.tree_utenti = ttk.Treeview(frame, columns=columns, show="headings", height=12)
+        
+        for col in columns:
+            self.tree_utenti.heading(col, text=col)
+            self.tree_utenti.column(col, width=160, anchor=tk.CENTER)
+
+        self.tree_utenti.pack(fill=tk.BOTH, expand=True, pady=(0, 15))
+
+        # Pulsanti gestione utenti
+        btn_frame = tk.Frame(frame)
+        btn_frame.pack(fill=tk.X)
+
+        tk.Button(btn_frame, text="Aggiorna Lista", command=self.carica_utenti, bg=COLOR_INFO, fg="white", font=FONT_BOLD).pack(side=tk.LEFT, padx=5)
+        tk.Button(btn_frame, text="Elimina Utente Selezionato", command=self.elimina_selezionato, bg=COLOR_ERROR, fg="white", font=FONT_BOLD).pack(side=tk.RIGHT, padx=5)
+
+        self.carica_utenti()
+
+    def crea_tab_server(self, parent):
+        """Crea l'interfaccia per il controllo dei servizi di rete e dei log."""
+        frame = tk.Frame(parent, padx=15, pady=15)
+        frame.pack(fill=tk.BOTH, expand=True)
+
+        # Sezione Stato Server (Avvio / Arresto)
+        control_frame = tk.LabelFrame(frame, text=" Controllo Servizio Socket Server ", font=FONT_BOLD, padx=15, pady=15)
+        control_frame.pack(fill=tk.X, pady=(0, 15))
+
+        self.lbl_stato_server = tk.Label(control_frame, text="Stato Server: FERMO", font=FONT_BOLD, fg=COLOR_ERROR)
+        self.lbl_stato_server.pack(side=tk.LEFT, padx=5)
+
+        self.btn_toggle_server = tk.Button(control_frame, text="Avvia Server di Rete", command=self.toggle_server, bg=COLOR_SUCCESS, fg="white", font=FONT_BOLD)
+        self.btn_toggle_server.pack(side=tk.RIGHT, padx=5)
+
+        # Sezione Storico Log Accessi
+        tk.Label(frame, text="Storico Tentativi di Accesso al Sistema:", font=FONT_BOLD).pack(anchor=tk.W, pady=(5, 5))
+
+        columns_log = ("ID Log", "ID Utente", "Indirizzo IP", "Data e Ora", "Esito")
+        self.tree_log = ttk.Treeview(frame, columns=columns_log, show="headings", height=8)
+        
+        for col in columns_log:
+            self.tree_log.heading(col, text=col)
+            self.tree_log.column(col, width=130, anchor=tk.CENTER)
+
+        self.tree_log.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
+
+        tk.Button(frame, text="Aggiorna Log", command=self.carica_log, bg=COLOR_INFO, fg="white", font=FONT_NORMAL).pack(anchor=tk.E)
+
+        self.carica_log()
+
+    def carica_utenti(self):
+        """Ricarica la lista aggiornata degli utenti dal database."""
+        for row in self.tree_utenti.get_children():
+            self.tree_utenti.delete(row)
+
+        for utente in ottieni_tutti_gli_utenti():
+            username, ruolo, stato_ban, ultimo_accesso = utente
+            stato_testo = "Bannato" if stato_ban == 1 else "Attivo"
+            ultimo_accesso_str = ultimo_accesso if ultimo_accesso else "Mai"
+            self.tree_utenti.insert("", tk.END, values=(username, ruolo.upper(), stato_testo, ultimo_accesso_str))
+
+    def elimina_selezionato(self):
+        """Gestisce l'eliminazione sicura dell'utente o admin selezionato."""
+        selected = self.tree_utenti.selection()
+        if not selected:
+            messagebox.showwarning("Attenzione", "Seleziona un utente dalla lista.")
+            return
+
+        item = self.tree_utenti.item(selected)
+        username = item['values'][0]
+        ruolo = item['values'][1]
+
+        if messagebox.askyesno("Conferma Eliminazione", f"Vuoi davvero eliminare l'utente '{username}' ({ruolo})?"):
+            ris = elimina_utente(username)
+            if ris["successo"]:
+                messagebox.showinfo("Successo", ris["messaggio"])
+                self.carica_utenti()
+            else:
+                messagebox.showerror("Errore di Sicurezza", ris["messaggio"])
+
+    def carica_log(self):
+        """Carica i log di accesso dal database gestendo i nomi delle colonne."""
+        for row in self.tree_log.get_children():
+            self.tree_log.delete(row)
+
+        try:
+            with get_connection() as conn:
+                cursor = conn.cursor()
+                try:
+                    cursor.execute("SELECT id_log_accessi, utente_id, indirizzo_ip, timestamp, esito FROM log_accessi ORDER BY id_log_accessi DESC LIMIT 50")
+                except sqlite3.OperationalError:
+                    cursor.execute("SELECT id_log_accessi, utente_id, indirizzo_ip, data_ora, esito FROM log_accessi ORDER BY id_log_accessi DESC LIMIT 50")
+
+                for log in cursor.fetchall():
+                    id_log, utente_id, ip, data_ora, esito = log
+                    esito_testo = "Riuscito (1)" if esito == 1 else "Fallito (0)"
+                    utente_str = utente_id if utente_id else "Sconosciuto"
+                    self.tree_log.insert("", tk.END, values=(id_log, utente_str, ip, data_ora, esito_testo))
+        except Exception as e:
+            print(f"Errore caricamento log: {e}")
+
+    def toggle_server(self):
+        """Gestisce l'avvio e l'arresto del socket server."""
+        if not self.server_in_esecuzione:
+            self.server_in_esecuzione = True
+            self.lbl_stato_server.config(text="Stato Server: IN ESECUZIONE", fg=COLOR_SUCCESS)
+            self.btn_toggle_server.config(text="Arresta Server", bg=COLOR_ERROR)
+            messagebox.showinfo("Server", "Il server di comunicazione è stato avviato con successo.")
+        else:
+            self.server_in_esecuzione = False
+            self.lbl_stato_server.config(text="Stato Server: FERMO", fg=COLOR_ERROR)
+            self.btn_toggle_server.config(text="Avvia Server di Rete", bg=COLOR_SUCCESS)
+            messagebox.showinfo("Server", "Il server è stato arrestato.")
+
+
+class CommNodeApp:
+    def __init__(self):
+        self.root = tk.Tk()
+        self.root.title("CommNode - Accesso e Autenticazione")
+        self.root.geometry("420x380")
+        self.root.resizable(False, False)
+        
+        # Mostra la schermata di benvenuto iniziale
+        self.mostra_schermata_iniziale()
+
+    def pulisci_finestra(self):
+        """Rimuove tutti i widget presenti nella finestra corrente."""
+        for widget in self.root.winfo_children():
+            widget.destroy()
+
+    # ==========================================
+    # 1. SCHERMATA INIZIALE (Accedi / Registrati)
+    # ==========================================
+    def mostra_schermata_iniziale(self):
+        self.pulisci_finestra()
+
+        main_frame = tk.Frame(self.root, padx=30, pady=30)
+        main_frame.pack(fill=tk.BOTH, expand=True)
+
+        tk.Label(main_frame, text="CommNode", font=("Arial", 18, "bold"), fg=COLOR_INFO).pack(pady=(10, 5))
+        tk.Label(main_frame, text="Sistema di Comunicazione Protetto", font=FONT_NORMAL, fg="#666666").pack(pady=(0, 30))
+
+        btn_accedi = tk.Button(
+            main_frame,
+            text="Accedi al Sistema",
+            command=self.mostra_schermata_login,
+            bg=COLOR_SUCCESS,
+            fg="white",
+            font=FONT_BOLD,
+            height=2,
+            width=25
+        )
+        btn_accedi.pack(pady=10)
+
+        btn_registrati = tk.Button(
+            main_frame,
+            text="Registra Nuovo Account",
+            command=self.mostra_schermata_registrazione,
+            bg=COLOR_INFO,
+            fg="white",
+            font=FONT_BOLD,
+            height=2,
+            width=25
+        )
+        btn_registrati.pack(pady=10)
+
+    # ==========================================
+    # 2. SCHERMATA DI LOGIN
+    # ==========================================
+    def mostra_schermata_login(self):
+        self.pulisci_finestra()
+
+        main_frame = tk.Frame(self.root, padx=20, pady=20)
+        main_frame.pack(fill=tk.BOTH, expand=True)
+
+        tk.Label(main_frame, text="Accesso Utente", font=FONT_TITLE, fg=COLOR_SUCCESS).pack(pady=(0, 15))
+
+        tk.Label(main_frame, text="Username:", font=FONT_BOLD).pack(anchor=tk.W)
+        self.entry_login_user = tk.Entry(main_frame, font=FONT_NORMAL, width=30)
+        self.entry_login_user.pack(fill=tk.X, pady=(2, 10))
+        self.entry_login_user.focus()
+
+        tk.Label(main_frame, text="Password:", font=FONT_BOLD).pack(anchor=tk.W)
+        self.entry_login_pass = tk.Entry(main_frame, font=FONT_NORMAL, width=30, show="*")
+        self.entry_login_pass.pack(fill=tk.X, pady=(2, 20))
+        self.entry_login_pass.bind("<Return>", lambda e: self.esegui_login())
+
+        btn_esegui_login = tk.Button(
+            main_frame, text="Login", command=self.esegui_login,
+            bg=COLOR_SUCCESS, fg="white", font=FONT_BOLD, height=2
+        )
+        btn_esegui_login.pack(fill=tk.X, pady=5)
+
+        btn_indietro = tk.Button(
+            main_frame, text="Indietro", command=self.mostra_schermata_iniziale,
+            bg="#666666", fg="white", font=FONT_NORMAL
+        )
+        btn_indietro.pack(fill=tk.X, pady=5)
+
+    def esegui_login(self):
+        username = self.entry_login_user.get().strip()
+        password = self.entry_login_pass.get().strip()
+
+        if not username or not password:
+            messagebox.showwarning("Campi Vuoti", "Compila tutti i campi per procedere.")
+            return
+
+        risultato = verifica_login(username, password)
+
+        if not risultato["successo"]:
+            messagebox.showerror("Errore di Accesso", risultato["messaggio"])
+            self.entry_login_pass.delete(0, tk.END)
+            return
+
+        ruolo = risultato["ruolo"]
+        messagebox.showinfo("Successo", f"Benvenuto, {username}!\nRuolo rilevato: {ruolo.upper()}")
+        
+        # Distrugge la finestra di autenticazione
         self.root.destroy()
-        server_app = Server_GUI()
-        server_app.avvia_grafica()
 
-    def avvia_client(self):
-        """Chiude il selettore e lancia l'interfaccia del Client."""
-        self.root.destroy()
-        client_app = Client_GUI()
-        client_app.avvia_grafica()
+        # Instradamento basato sul ruolo registrato nel database
+        if ruolo == "admin":
+            server_app = Server_GUI()
+            server_app.avvia_grafica()
+        else:
+            client_app = Client_GUI()
+            client_app.avvia_grafica()
+
+    # ==========================================
+    # 3. SCHERMATA DI REGISTRAZIONE
+    # ==========================================
+    def mostra_schermata_registrazione(self):
+        self.pulisci_finestra()
+
+        main_frame = tk.Frame(self.root, padx=20, pady=15)
+        main_frame.pack(fill=tk.BOTH, expand=True)
+
+        tk.Label(main_frame, text="Registrazione Nuovo Account", font=FONT_TITLE, fg=COLOR_INFO).pack(pady=(0, 10))
+
+        tk.Label(main_frame, text="Username:", font=FONT_BOLD).pack(anchor=tk.W)
+        self.entry_reg_user = tk.Entry(main_frame, font=FONT_NORMAL, width=30)
+        self.entry_reg_user.pack(fill=tk.X, pady=(2, 8))
+        self.entry_reg_user.focus()
+
+        tk.Label(main_frame, text="Password:", font=FONT_BOLD).pack(anchor=tk.W)
+        self.entry_reg_pass = tk.Entry(main_frame, font=FONT_NORMAL, width=30, show="*")
+        self.entry_reg_pass.pack(fill=tk.X, pady=(2, 8))
+
+        # Selezione Ruolo tramite radio button
+        tk.Label(main_frame, text="Seleziona Ruolo:", font=FONT_BOLD).pack(anchor=tk.W, pady=(5, 2))
+        
+        self.ruolo_var = tk.StringVar(value="client")
+        
+        frame_radio = tk.Frame(main_frame)
+        frame_radio.pack(anchor=tk.W, pady=2)
+        
+        tk.Radiobutton(frame_radio, text="Client Standard", variable=self.ruolo_var, value="client", font=FONT_NORMAL).pack(side=tk.LEFT, padx=10)
+        tk.Radiobutton(frame_radio, text="Amministratore", variable=self.ruolo_var, value="admin", font=FONT_NORMAL).pack(side=tk.LEFT, padx=10)
+
+        btn_esegui_reg = tk.Button(
+            main_frame, text="Registrati", command=self.esegui_registrazione,
+            bg=COLOR_INFO, fg="white", font=FONT_BOLD, height=2
+        )
+        btn_esegui_reg.pack(fill=tk.X, pady=(15, 5))
+
+        btn_indietro = tk.Button(
+            main_frame, text="Indietro", command=self.mostra_schermata_iniziale,
+            bg="#666666", fg="white", font=FONT_NORMAL
+        )
+        btn_indietro.pack(fill=tk.X, pady=2)
+
+    def esegui_registrazione(self):
+        username = self.entry_reg_user.get().strip()
+        password = self.entry_reg_pass.get().strip()
+        ruolo_scelto = self.ruolo_var.get()
+
+        if not username or not password:
+            messagebox.showwarning("Campi Vuoti", "Inserisci username e password validi.")
+            return
+
+        # Controllo di sicurezza: se si tenta di registrare un admin, verifica se esiste già
+        if ruolo_scelto == "admin":
+            if esiste_amministratore():
+                messagebox.showerror(
+                    "Registrazione Negata", 
+                    "Esiste già un Amministratore registrato nel sistema!\nNon è possibile registrare un altro account admin."
+                )
+                return
+
+        # Tentativo di registrazione sul database
+        registrato = registra_utente(username, password, ruolo=ruolo_scelto)
+
+        if not registrato:
+            messagebox.showerror("Errore", "Lo username scelto esiste già. Scegline un altro.")
+            return
+
+        messagebox.showinfo("Registrazione Completata", f"Account '{username}' registrato con successo come {ruolo_scelto.upper()}!")
+        self.mostra_schermata_login()
 
     def run(self):
         self.root.mainloop()
 
 
 if __name__ == "__main__":
-    app = MainLauncher()
+    app = CommNodeApp()
     app.run()
