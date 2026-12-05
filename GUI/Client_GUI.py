@@ -1,10 +1,7 @@
 import os
 import sys
-import threading
-import socket
-
 import tkinter as tk
-from tkinter import scrolledtext, messagebox, font
+from tkinter import scrolledtext, messagebox
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
@@ -13,16 +10,10 @@ from Client.Client import Client
 
 class Client_GUI:
     def __init__(self):
-        """
-        1. Inizializzazione dell'oggetto client
-           come attributo della classe
-        """
+        # 1. Inizializzazione dell'oggetto client
         self.client = Client()
 
-        """
-        2. Creazione della finestra ed i widget
-           direttamente all'avvio dell'oggetto
-        """
+        # 2. Creazione della finestra ed i widget
         self.window_client = tk.Tk()
         self.window_client.title("Client - CommNode")
         self.window_client.geometry("1000x800")
@@ -38,11 +29,11 @@ class Client_GUI:
 
         # Indirizzo IP locale
         tk.Label(conn_frame, text="IP Locale:").pack(side=tk.LEFT, padx=5)
-        self.ip_label = tk.Label(conn_frame, text="..." , font=("Arial", 10))
+        self.ip_label = tk.Label(conn_frame, text="--", font=("Arial", 10, "bold"))
         self.ip_label.pack(side=tk.LEFT, padx=5)
 
         # Stato connessione
-        self.status_label = tk.Label(conn_frame, text="Disconnesso", font=("Arial", 10))
+        self.status_label = tk.Label(conn_frame, text="Disconnesso", fg="red", font=("Arial", 10, "bold"))
         self.status_label.pack(side=tk.RIGHT, padx=10)
 
         # Bottoni
@@ -63,7 +54,7 @@ class Client_GUI:
             btn_frame,
             text="Disconnetti",
             command=self.disconnetti,
-            bg="red",
+            bg="gray",
             fg="white",
             state="disabled",
             font=("Arial", 10, "bold")
@@ -71,18 +62,25 @@ class Client_GUI:
         self.btn_disconnect.pack(side=tk.LEFT, padx=5)
 
         # Area messaggi in centro
-        msg_label = tk.Label(main_frame, text="Messaggi dal server", font=("Arial", 10))
+        msg_label = tk.Label(main_frame, text="Chat & Messaggi dal server", font=("Arial", 10))
         msg_label.pack(anchor=tk.W, pady=5)
 
-        self.msg_area = scrolledtext.ScrolledText(main_frame, height=15, font=("Consolas", 9))
+        self.msg_area = scrolledtext.ScrolledText(main_frame, height=15, font=("Consolas", 10), padx=8, pady=8)
         self.msg_area.pack(fill=tk.BOTH, expand=True, pady=5)
         self.msg_area.config(state="disabled")
+
+        # Configurazione stili visivi per migliorare la leggibilità
+        self.msg_area.tag_config("sistema", foreground="#2e7d32", font=("Consolas", 10, "italic"))
+        self.msg_area.tag_config("tu", foreground="#1565c0", font=("Consolas", 10, "bold"))
+        self.msg_area.tag_config("mittente", foreground="#424242", font=("Consolas", 10, "bold"))
+        self.msg_area.tag_config("testo", foreground="#000000", font=("Consolas", 10))
+        self.msg_area.tag_config("errore", foreground="#c62828", font=("Consolas", 10, "bold"))
 
         # Frame invio messaggi in basso
         send_frame = tk.LabelFrame(main_frame, text="Invia messaggio", font=("Arial", 12))
         send_frame.pack(fill=tk.X, pady=5)
 
-        self.msg_entry = tk.Entry(send_frame, font=("Arial", 10))
+        self.msg_entry = tk.Entry(send_frame, font=("Arial", 11))
         self.msg_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5, pady=5)
         self.msg_entry.bind("<Return>", self.invia_messaggio)
 
@@ -93,56 +91,76 @@ class Client_GUI:
             bg="blue",
             fg="white",
             font=("Arial", 10, "bold"),
-            width=8
+            width=10
         )
         self.btn_send.pack(side=tk.RIGHT, padx=5)
 
-        # Variabili interne
-        self.reception_thread = None
         self.connected = False
 
-    def log_msg(self, message):
-        """Aggiunge un messaggio all'area messaggi in thread-safe."""
+    def formatta_e_mostra_msg(self, raw_message):
+        """Formatta visivamente i messaggi in ingresso distinguendo sistema e utenti."""
+        clean_msg = raw_message.strip()
+        if not clean_msg:
+            return
+
+        # Se il server chiude la connessione, aggiorna l'interfaccia
+        if clean_msg == "Connessione chiusa dal server!":
+            self._append_text(f"[Sistema] {clean_msg}\n", "errore")
+            if self.connected:
+                self.disconnetti(da_server=True)
+            return
+
+        # Messaggio da un altro client (formato "IP:PORTA > testo")
+        if " > " in clean_msg:
+            mittente, corpo = clean_msg.split(" > ", 1)
+            self._append_text(f"[{mittente}]: ", "mittente")
+            self._append_text(f"{corpo}\n", "testo")
+        else:
+            # Messaggio informativo del server (es. Welcome, istruzioni)
+            self._append_text(f"[Server] {clean_msg}\n", "sistema")
+
+    def _append_text(self, text, tag):
+        """Inserisce testo formattato nell'area messaggi."""
         self.msg_area.config(state="normal")
-        self.msg_area.insert(tk.END, message + "\n")
+        self.msg_area.insert(tk.END, text, tag)
         self.msg_area.see(tk.END)
         self.msg_area.config(state="disabled")
 
     def connetti(self):
-        """Gestisci la connessione al server."""
+        """Gestisce la connessione al server."""
         try:
             self.client.initialize_client()
             self.connected = True
             self.status_label.config(text="Connesso", fg="green")
-            self.btn_connect.config(state="disabled")
-            self.btn_disconnect.config(state="normal")
-            self.ip_label.config(text=f"IP: {self.client.ip_address}")
+            self.btn_connect.config(state="disabled", bg="gray")
+            self.btn_disconnect.config(state="normal", bg="red")
+            self.ip_label.config(text=f"{self.client.ip_address}")
 
-            # Avvia thread di ascolto messaggi
-            self.reception_thread = threading.Thread(
-                target=self._ascolta_server,
-                daemon=True
+            self._append_text("--- Connessione stabilita con il server ---\n", "sistema")
+
+            # Avvia l'ascolto passando il callback thread-safe alla GUI
+            self.client.reception_message(
+                lambda msg: self.window_client.after(0, lambda m=msg: self.formatta_e_mostra_msg(m))
             )
-            self.reception_thread.start()
-
-            self.log_msg("Connessione stabilita con il server.\n")
+            self.msg_entry.focus()
         except Exception as e:
             self.status_label.config(text="Errore connessione", fg="red")
             messagebox.showerror("Errore", f"Impossibile connettersi al server:\n{e}")
 
-    def disconnetti(self):
-        """Disconnette dal server."""
+    def disconnetti(self, da_server=False):
+        """Disconnette dal server e ripristina i controlli."""
+        if not self.connected and not da_server:
+            return
+
         self.connected = False
-        self.client.connected = False
+        self.client.disconnect()
         self.status_label.config(text="Disconnesso", fg="red")
-        self.btn_connect.config(state="normal")
-        self.btn_disconnect.config(state="disabled")
-        self.ip_label.config(text="IP: --")
-        self.log_msg("Disconnessione dal server.\n")
-        try:
-            self.client.client.close()
-        except Exception:
-            pass
+        self.btn_connect.config(state="normal", bg="green")
+        self.btn_disconnect.config(state="disabled", bg="gray")
+        self.ip_label.config(text="--")
+
+        if not da_server:
+            self._append_text("--- Disconnessione dal server ---\n", "sistema")
 
     def invia_messaggio(self, event=None):
         """Invia un messaggio al server."""
@@ -153,44 +171,21 @@ class Client_GUI:
         if not message:
             return
 
-        try:
-            self.client.client.sendall(message.encode() + b"\n")
-            self.log_msg(f"Tu: {message}\n")
-        except Exception as e:
-            self.log_msg(f"Errore invio: {e}\n")
-        finally:
+        if self.client.send_message(message):
+            self._append_text("Tu: ", "tu")
+            self._append_text(f"{message}\n", "testo")
             self.msg_entry.delete(0, tk.END)
 
-    def _ascolta_server(self):
-        """Ascolta i messaggi dal server in un thread separato."""
-        buffer = ""
-        try:
-            while self.connected and self.client.connected:
-                data = self.client.client.recv(1024)
-                if not data:
-                    break
-
-                buffer += data.decode(errors='replace')
-
-                while "\n" in buffer:
-                    line, buffer = buffer.split("\n", 1)
-                    self.log_msg(f"Server: {line}\n")
-        except OSError:
-            pass
-        finally:
-            if self.connected:
-                self.log_msg("\nConnessione chiusa dal server!\n")
-            self.connected = False
-            self.window_client.after(0, self._disconnetti_dopo_ascolto)
-
-    def _disconnetti_dopo_ascolto(self):
-        """Ripristina l'interfaccia dopo la chiusura della connessione."""
-        self.disconnetti()
+            # Se l'utente digita 'exit', chiude pulitamente anche lato GUI
+            if message.lower() == "exit":
+                self.disconnetti()
+        else:
+            self._append_text("[Errore] Impossibile inviare il messaggio.\n", "errore")
 
     def on_closing(self):
         """Chiamato quando la finestra viene chiusa."""
         self.connected = False
-        self.client.connected = False
+        self.client.disconnect()
         self.window_client.destroy()
 
     def avvia_grafica(self):
