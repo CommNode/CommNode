@@ -148,7 +148,7 @@ class Server_GUI:
             self.log("Server socket creato e configurato.\n")
             while self.running:
                 try:
-                    conn, addr = self.server.accept()
+                    conn, addr = self.server.server.accept()
                     self.log(f"Nuova connessione da {addr[0]}:{addr[1]}\n")
                     with self.server.lock:
                         self.server.client_connected[conn] = addr
