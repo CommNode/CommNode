@@ -1,10 +1,18 @@
 import sqlite3
 import hashlib
 import os
+import sys
 from pathlib import Path
 
-# Percorso assoluto del file DB nella stessa cartella di connection.py
-DB_PATH = Path(__file__).parent / "Dati_Accesso.sqlite"
+# Gestione sicura del percorso per script e file compilati (PyInstaller)
+if getattr(sys, 'frozen', False):
+    # Se avviato come eseguibile, salva il DB accanto all'eseguibile
+    BASE_DIR = Path(sys.executable).parent
+else:
+    # Se avviato come script Python normale, usa la cartella del progetto
+    BASE_DIR = Path(__file__).parent
+
+DB_PATH = BASE_DIR / "Dati_Accesso.sqlite"
 
 
 def get_connection():
