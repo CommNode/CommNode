@@ -1,49 +1,97 @@
 import socket
 import threading
-from .Get_IP_Address import get_local_ip
 
-"""
-Main class for client management
-"""
+TCP_PORT = 5000
+DISCOVERY_PORT = 5001
+
+
+def _ip_locale():
+    """IP della macchina nella LAN (nessun pacchetto viene davvero inviato)."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("8.8.8.8", 80))
+        return s.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        s.close()
+
+
 class Client:
-    # Initializing the Client class
     def __init__(self):
-        self.port = None
+        self.port = TCP_PORT
         self.ip_address = None
         self.client = None
         self.connected = False
+        self.on_disconnect = None  # chiamata se il server chiude la connessione
 
-    # Function to create the client and connect it to the server
-    def initialize_client(self):
-        self.port = 5000
-        self.ip_address = get_local_ip()
-        self.client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.client.connect((self.ip_address, self.port))
-        self.connected = True
+    # ------------------------------------------------------------------
+    def _cerca_server(self):
+        """Discovery UDP: ritorna l'IP del server oppure None."""
+        targets = [("255.255.255.255", DISCOVERY_PORT), ("127.0.0.1", DISCOVERY_PORT)]
 
-    """
-    2. Function that starts receiving messages from the server
-    """
-    def reception_message(self, callback_msg):
-        thread = threading.Thread(target=self._listen_server, args=(callback_msg,), daemon=True)
-        thread.start()
+        ip = _ip_locale()
+        if ip and ip.count(".") == 3:
+            targets.append((ip.rsplit(".", 1)[0] + ".255", DISCOVERY_PORT))  # broadcast /24
 
-    """
-    Function executed by the receiving thread:
-        Accumulate data into a buffer and handle line by line
-    """
-    def _listen_server(self, callback_msg):
-        buffer = ""
+        udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        udp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        udp_sock.settimeout(1.0)
 
         try:
-            while self.connected:
-                data = self.client.recv(1024)
+            for _ in range(3):
+                for target in targets:
+                    try:
+                        udp_sock.sendto(b"COMMNODE_DISCOVER", target)
+                    except OSError:
+                        continue
+                try:
+                    data, addr = udp_sock.recvfrom(1024)
+                except socket.timeout:
+                    continue
+                if data == b"COMMNODE_HERE":
+                    return addr[0]
+        finally:
+            udp_sock.close()
+        return None
 
+    def trova_e_connetti(self, ip_manuale=None):
+        """Trova il server (o usa l'IP manuale) e si connette. Ritorna l'IP."""
+        server_ip = ip_manuale or self._cerca_server()
+
+        if not server_ip:
+            raise Exception(
+                "Nessun server trovato nella rete.\n"
+                "Controlla che sia avviato e che il firewall consenta TCP 5000 e UDP 5001,\n"
+                "oppure inserisci l'IP del server a mano."
+            )
+
+        try:
+            sock = socket.create_connection((server_ip, self.port), timeout=5)
+        except OSError as e:
+            raise Exception(f"Connessione a {server_ip}:{self.port} fallita: {e}")
+
+        sock.settimeout(None)
+        self.client = sock
+        self.ip_address = server_ip
+        self.connected = True
+        return server_ip
+
+    # ------------------------------------------------------------------
+    def reception_message(self, callback_msg):
+        threading.Thread(
+            target=self._listen_server, args=(self.client, callback_msg), daemon=True
+        ).start()
+
+    def _listen_server(self, sock, callback_msg):
+        buffer = ""
+        try:
+            while self.connected:
+                data = sock.recv(4096)
                 if not data:
                     break
 
-                buffer += data.decode(errors='replace')
-
+                buffer += data.decode(errors="replace")
                 while "\n" in buffer:
                     line, buffer = buffer.split("\n", 1)
                     if line.strip():
@@ -51,33 +99,35 @@ class Client:
         except OSError:
             pass
         finally:
-            if self.connected:
+            if self.connected:  # chiusura non voluta
+                self.connected = False
                 callback_msg("Connessione chiusa dal server!")
-            self.connected = False
+                if self.on_disconnect:
+                    self.on_disconnect()
 
-    """
-    3. Function for reading user message to be sent to the server
-    """
     def send_message(self, message_to_send):
-        if not self.connected:
+        sock = self.client
+        if not self.connected or sock is None:
             return False
 
         if not message_to_send.strip():
             return False
 
         try:
-            self.client.sendall(message_to_send.encode() + b"\n")
+            sock.sendall(message_to_send.strip().encode() + b"\n")
             return True
         except OSError:
             return False
 
     def disconnect(self):
         self.connected = False
-        try:
-            self.client.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
-        try:
-            self.client.close()
-        except OSError:
-            pass
+        sock, self.client = self.client, None
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                sock.close()
+            except OSError:
+                pass

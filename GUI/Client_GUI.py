@@ -1,192 +1,299 @@
-import os
-import sys
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import messagebox, scrolledtext
+import threading
+import sys
+import os
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
-
 from Client.Client import Client
-from GUI.Components.style import (
-    FONT_TITLE,
-    FONT_NORMAL,
-    FONT_BOLD,
-    FONT_FAMILY,
-    COLOR_SUCCESS,
-    COLOR_ERROR,
-    COLOR_INFO
-)
-from GUI.Components.widgets import ChatScrolledText
+
+# Palette
+COL_PRIMARY = "#1565c0"
+COL_SUCCESS = "#2e7d32"
+COL_DANGER = "#c62828"
+COL_NEUTRAL = "#546e7a"
+COL_BG = "#eceff1"
+COL_CARD = "#ffffff"
+COL_OWN_BG = "#d6e8ff"
+COL_OTHER_BG = "#eceff1"
+COL_DISABLED_BG = "#b0bec5"
+
+FONT_TITLE = ("Arial", 15, "bold")
+FONT_NORMAL = ("Arial", 10)
+FONT_BOLD = ("Arial", 10, "bold")
+FONT_CHAT = ("Arial", 11)
+
+
+def _darker(hex_color, factor=0.85):
+    """Restituisce una versione piu' scura del colore (per l'hover)."""
+    hex_color = hex_color.lstrip("#")
+    r, g, b = (int(hex_color[i:i + 2], 16) for i in (0, 2, 4))
+    return "#%02x%02x%02x" % (int(r * factor), int(g * factor), int(b * factor))
+
+
+class FlatButton(tk.Button):
+    """Pulsante piatto con effetto hover e stato disabilitato leggibile."""
+
+    def __init__(self, parent, text, command, color, **kwargs):
+        super().__init__(
+            parent, text=text, command=command,
+            bg=color, fg="white",
+            activebackground=_darker(color), activeforeground="white",
+            disabledforeground="#eceff1",
+            relief=tk.FLAT, bd=0, cursor="hand2",
+            font=kwargs.pop("font", FONT_BOLD),
+            padx=kwargs.pop("padx", 14), pady=kwargs.pop("pady", 6),
+            **kwargs
+        )
+        self._color = color
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+
+    def _on_enter(self, _):
+        if str(self["state"]) == "normal":
+            self.config(bg=_darker(self._color))
+
+    def _on_leave(self, _):
+        self._apply_color()
+
+    def _apply_color(self):
+        if str(self["state"]) == "disabled":
+            self.config(bg=COL_DISABLED_BG, cursor="arrow")
+        else:
+            self.config(bg=self._color, cursor="hand2")
+
+    def set_enabled(self, enabled):
+        self.config(state="normal" if enabled else "disabled")
+        self._apply_color()
 
 
 class Client_GUI:
-    def __init__(self):
-        # 1. Inizializzazione dell'oggetto client
+    def __init__(self, root):
+        self.root = root
+        self.root.title("CommNode - Chat")
+        self.root.geometry("560x640")
+        self.root.minsize(460, 520)
+        self.root.configure(bg=COL_BG)
+
         self.client = Client()
+        self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
 
-        # 2. Creazione della finestra ed i widget
-        self.window_client = tk.Tk()
-        self.window_client.title("Client - CommNode")
-        self.window_client.geometry("1000x800")
-        self.window_client.protocol("WM_DELETE_WINDOW", self.on_closing)
+        self._build_header()
+        self._build_connection_bar()
+        self._build_footer()      # impacchettato prima della chat: resta sempre visibile
+        self._build_input_bar()
+        self._build_chat_area()
 
-        # Frame principale
-        main_frame = tk.Frame(self.window_client)
-        main_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        self._set_stato_connesso(False)
 
-        # Frame informazioni connessione in alto
-        conn_frame = tk.LabelFrame(main_frame, text="Informazioni Connessione", font=FONT_TITLE)
-        conn_frame.pack(fill=tk.X, pady=5)
+    # ------------------------------------------------------------------
+    # COSTRUZIONE INTERFACCIA
+    # ------------------------------------------------------------------
+    def _build_header(self):
+        header = tk.Frame(self.root, bg=COL_PRIMARY, padx=18, pady=12)
+        header.pack(fill=tk.X)
 
-        # Indirizzo IP locale
-        tk.Label(conn_frame, text="IP Locale:", font=FONT_NORMAL).pack(side=tk.LEFT, padx=5)
-        self.ip_label = tk.Label(conn_frame, text="--", font=FONT_BOLD)
-        self.ip_label.pack(side=tk.LEFT, padx=5)
+        tk.Label(
+            header, text="CommNode - Chat", font=FONT_TITLE,
+            fg="white", bg=COL_PRIMARY
+        ).pack(side=tk.LEFT)
 
-        # Stato connessione
-        self.status_label = tk.Label(conn_frame, text="Disconnesso", fg=COLOR_ERROR, font=FONT_BOLD)
-        self.status_label.pack(side=tk.RIGHT, padx=10)
+        status_frame = tk.Frame(header, bg=COL_PRIMARY)
+        status_frame.pack(side=tk.RIGHT)
 
-        # Bottoni
-        btn_frame = tk.Frame(conn_frame)
-        btn_frame.pack(side=tk.RIGHT, padx=10)
-
-        self.btn_connect = tk.Button(
-            btn_frame,
-            text="Connettiti al server",
-            command=self.connetti,
-            bg=COLOR_SUCCESS,
-            fg="white",
-            font=FONT_BOLD
+        self.status_dot = tk.Canvas(
+            status_frame, width=14, height=14, bg=COL_PRIMARY, highlightthickness=0
         )
-        self.btn_connect.pack(side=tk.LEFT, padx=5)
+        self.status_dot.pack(side=tk.LEFT, padx=(0, 6))
+        self._dot = self.status_dot.create_oval(2, 2, 12, 12, fill=COL_DANGER, outline="white")
 
-        self.btn_disconnect = tk.Button(
-            btn_frame,
-            text="Disconnetti",
-            command=self.disconnetti,
-            bg="gray",
-            fg="white",
-            state="disabled",
-            font=FONT_BOLD
+        self.lbl_status = tk.Label(
+            status_frame, text="Non connesso", font=FONT_BOLD, fg="white", bg=COL_PRIMARY
         )
-        self.btn_disconnect.pack(side=tk.LEFT, padx=5)
+        self.lbl_status.pack(side=tk.LEFT)
 
-        # Area messaggi in centro (usa ChatScrolledText con tag preconfigurati)
-        msg_label = tk.Label(main_frame, text="Chat & Messaggi dal server", font=FONT_NORMAL)
-        msg_label.pack(anchor=tk.W, pady=5)
+    def _build_connection_bar(self):
+        bar = tk.Frame(self.root, bg=COL_BG, padx=15, pady=12)
+        bar.pack(fill=tk.X)
 
-        self.msg_area = ChatScrolledText(main_frame, height=15)
-        self.msg_area.pack(fill=tk.BOTH, expand=True, pady=5)
+        row_ip = tk.Frame(bar, bg=COL_BG)
+        row_ip.pack(fill=tk.X, pady=(0, 8))
 
-        # Frame invio messaggi in basso
-        send_frame = tk.LabelFrame(main_frame, text="Invia messaggio", font=FONT_TITLE)
-        send_frame.pack(fill=tk.X, pady=5)
+        tk.Label(
+            row_ip, text="IP server (opzionale):", font=FONT_NORMAL, bg=COL_BG
+        ).pack(side=tk.LEFT)
 
-        self.msg_entry = tk.Entry(send_frame, font=(FONT_FAMILY, 11))
-        self.msg_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5, pady=5)
-        self.msg_entry.bind("<Return>", self.invia_messaggio)
-
-        self.btn_send = tk.Button(
-            send_frame,
-            text="Invia",
-            command=self.invia_messaggio,
-            bg=COLOR_INFO,
-            fg="white",
-            font=FONT_BOLD,
-            width=10
+        self.entry_ip = tk.Entry(
+            row_ip, font=FONT_NORMAL, relief=tk.SOLID, bd=1,
+            highlightthickness=0
         )
-        self.btn_send.pack(side=tk.RIGHT, padx=5)
+        self.entry_ip.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 0), ipady=3)
 
-        self.connected = False
+        row_btn = tk.Frame(bar, bg=COL_BG)
+        row_btn.pack(fill=tk.X)
+        row_btn.columnconfigure(0, weight=1, uniform="b")
+        row_btn.columnconfigure(1, weight=1, uniform="b")
 
-    def formatta_e_mostra_msg(self, raw_message):
-        """Formatta visivamente i messaggi in ingresso distinguendo sistema e utenti."""
-        clean_msg = raw_message.strip()
-        if not clean_msg:
-            return
+        self.btn_connect = FlatButton(
+            row_btn, "Connetti", self.connessione_automatica, COL_SUCCESS,
+            font=("Arial", 11, "bold"), pady=8
+        )
+        self.btn_connect.grid(row=0, column=0, sticky="ew", padx=(0, 5))
 
-        # Se il server chiude la connessione, aggiorna l'interfaccia
-        if clean_msg == "Connessione chiusa dal server!":
-            self.msg_area.append_message(f"[Sistema] {clean_msg}\n", "errore")
-            if self.connected:
-                self.disconnetti(da_server=True)
-            return
+        self.btn_disconnect = FlatButton(
+            row_btn, "Disconnetti", self.disconnetti_manuale, COL_DANGER,
+            font=("Arial", 11, "bold"), pady=8
+        )
+        self.btn_disconnect.grid(row=0, column=1, sticky="ew", padx=(5, 0))
 
-        # Messaggio da un altro client (formato "IP:PORTA > testo")
-        if " > " in clean_msg:
-            mittente, corpo = clean_msg.split(" > ", 1)
-            self.msg_area.append_message(f"[{mittente}]: ", "mittente")
-            self.msg_area.append_message(f"{corpo}\n", "testo")
-        else:
-            # Messaggio informativo del server (es. Welcome, istruzioni)
-            self.msg_area.append_message(f"[Server] {clean_msg}\n", "sistema")
+    def _build_footer(self):
+        footer = tk.Frame(self.root, bg=COL_BG, padx=15, pady=(0))
+        footer.pack(side=tk.BOTTOM, fill=tk.X, pady=(0, 12))
 
-    def connetti(self):
-        """Gestisce la connessione al server."""
+        self.btn_close = FlatButton(
+            footer, "Chiudi", self.on_closing, COL_NEUTRAL, padx=22
+        )
+        self.btn_close.pack(side=tk.RIGHT)
+
+    def _build_input_bar(self):
+        bar = tk.Frame(self.root, bg=COL_BG, padx=15, pady=8)
+        bar.pack(side=tk.BOTTOM, fill=tk.X)
+
+        self.entry_msg = tk.Entry(
+            bar, font=("Arial", 11), relief=tk.SOLID, bd=1, highlightthickness=0
+        )
+        self.entry_msg.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 10), ipady=6)
+        self.entry_msg.bind("<Return>", lambda event: self.send_message())
+
+        self.btn_send = FlatButton(
+            bar, "Invia", self.send_message, COL_PRIMARY, padx=20, pady=7
+        )
+        self.btn_send.pack(side=tk.RIGHT)
+
+    def _build_chat_area(self):
+        card = tk.Frame(self.root, bg=COL_CARD, bd=1, relief=tk.SOLID)
+        card.pack(fill=tk.BOTH, expand=True, padx=15, pady=(4, 0))
+
+        self.chat_area = scrolledtext.ScrolledText(
+            card, state='disabled', wrap=tk.WORD, font=FONT_CHAT,
+            bg=COL_CARD, relief=tk.FLAT, bd=0, padx=10, pady=8,
+            spacing1=2, spacing3=4, cursor="arrow"
+        )
+        self.chat_area.pack(fill=tk.BOTH, expand=True)
+
+        self.chat_area.tag_configure(
+            "own", justify="right", background=COL_OWN_BG,
+            foreground="#0d2f5c", lmargin1=70, lmargin2=70, rmargin=8,
+            spacing1=4, spacing3=4
+        )
+        self.chat_area.tag_configure(
+            "other", justify="left", background=COL_OTHER_BG,
+            foreground="#263238", lmargin1=8, lmargin2=8, rmargin=70,
+            spacing1=4, spacing3=4
+        )
+        self.chat_area.tag_configure(
+            "system", justify="center", foreground="#78909c",
+            font=("Arial", 9, "italic"), spacing1=6, spacing3=6
+        )
+
+    # ------------------------------------------------------------------
+    # UTILITA'
+    # ------------------------------------------------------------------
+    def _ui(self, func, *args):
+        """Esegue func nel thread della GUI (sicuro da altri thread)."""
         try:
-            self.client.initialize_client()
-            self.connected = True
-            self.status_label.config(text="Connesso", fg=COLOR_SUCCESS)
-            self.btn_connect.config(state="disabled", bg="gray")
-            self.btn_disconnect.config(state="normal", bg=COLOR_ERROR)
-            self.ip_label.config(text=f"{self.client.ip_address}")
+            self.root.after(0, func, *args)
+        except (tk.TclError, RuntimeError):
+            pass
 
-            self.msg_area.append_message("[Info] Connessione stabilita con il server.\n", "sistema")
-
-            # Avvia l'ascolto passando il callback thread-safe alla GUI
-            self.client.reception_message(
-                lambda msg: self.window_client.after(0, lambda m=msg: self.formatta_e_mostra_msg(m))
-            )
-            self.msg_entry.focus()
-        except Exception as e:
-            self.status_label.config(text="Errore connessione", fg=COLOR_ERROR)
-            messagebox.showerror("Errore", f"Impossibile connettersi al server:\n{e}")
-
-    def disconnetti(self, da_server=False):
-        """Disconnette dal server e ripristina i controlli."""
-        if not self.connected and not da_server:
-            return
-
-        self.connected = False
-        self.client.disconnect()
-        self.status_label.config(text="Disconnesso", fg=COLOR_ERROR)
-        self.btn_connect.config(state="normal", bg=COLOR_SUCCESS)
-        self.btn_disconnect.config(state="disabled", bg="gray")
-        self.ip_label.config(text="--")
-
-        if not da_server:
-            self.msg_area.append_message("[Info] Disconnessione dal server.\n", "sistema")
-
-    def invia_messaggio(self, event=None):
-        """Invia un messaggio al server."""
-        if not self.connected:
-            return
-
-        message = self.msg_entry.get().strip()
-        if not message:
-            return
-
-        if self.client.send_message(message):
-            self.msg_area.append_message("Tu: ", "tu")
-            self.msg_area.append_message(f"{message}\n", "testo")
-            self.msg_entry.delete(0, tk.END)
-
-            # Se l'utente digita 'exit', chiude pulitamente anche lato GUI
-            if message.lower() == "exit":
-                self.disconnetti()
+    def _set_stato_connesso(self, connesso, ip=None):
+        """Aggiorna tutti i widget in base allo stato della connessione."""
+        if connesso:
+            self.status_dot.itemconfig(self._dot, fill="#66bb6a")
+            self.lbl_status.config(text=f"Connesso a {ip}" if ip else "Connesso")
         else:
-            self.msg_area.append_message("[Errore] Impossibile inviare il messaggio.\n", "errore")
+            self.status_dot.itemconfig(self._dot, fill=COL_DANGER)
+            self.lbl_status.config(text="Non connesso")
 
-    def on_closing(self):
-        """Chiamato quando la finestra viene chiusa."""
-        self.connected = False
+        self.btn_connect.set_enabled(not connesso)
+        self.btn_disconnect.set_enabled(connesso)
+        self.btn_send.set_enabled(connesso)
+        self.entry_ip.config(state='disabled' if connesso else 'normal')
+        self.entry_msg.config(state='normal' if connesso else 'disabled')
+        if connesso:
+            self.entry_msg.focus()
+
+    # ------------------------------------------------------------------
+    # CONNESSIONE / DISCONNESSIONE
+    # ------------------------------------------------------------------
+    def connessione_automatica(self):
+        ip_manuale = self.entry_ip.get().strip() or None
+        self.btn_connect.config(text="Ricerca in corso...")
+        self.btn_connect.set_enabled(False)
+        threading.Thread(target=self._connetti_thread, args=(ip_manuale,), daemon=True).start()
+
+    def _connetti_thread(self, ip_manuale):
+        try:
+            ip = self.client.trova_e_connetti(ip_manuale)
+        except Exception as e:
+            self._ui(self._connessione_fallita, str(e))
+            return
+        self._ui(self._connessione_riuscita, ip)
+
+    def _connessione_fallita(self, errore):
+        self.btn_connect.config(text="Connetti")
+        self._set_stato_connesso(False)
+        messagebox.showerror("Impossibile connettersi", errore)
+
+    def _connessione_riuscita(self, ip):
+        self.client.on_disconnect = lambda: self._ui(self._connessione_persa)
+        self.client.reception_message(self.display_message)
+
+        self.btn_connect.config(text="Connetti")
+        self._set_stato_connesso(True, ip)
+        self.display_message(f"--- Connesso con successo al server {ip} ---")
+
+    def _connessione_persa(self):
+        """Il server ha chiuso la connessione."""
         self.client.disconnect()
-        self.window_client.destroy()
+        self._set_stato_connesso(False)
 
-    def avvia_grafica(self):
-        self.window_client.mainloop()
+    def disconnetti_manuale(self):
+        """Disconnessione richiesta dall'utente."""
+        self.client.disconnect()
+        self._set_stato_connesso(False)
+        self.display_message("--- Disconnesso dal server ---")
 
+    # ------------------------------------------------------------------
+    # MESSAGGI
+    # ------------------------------------------------------------------
+    def send_message(self):
+        msg = self.entry_msg.get().strip()
+        if not msg:
+            return
 
-if __name__ == "__main__":
-    app = Client_GUI()
-    app.avvia_grafica()
+        if self.client.send_message(msg):
+            self._ui(self._append_text, msg, "own")
+            self.entry_msg.delete(0, tk.END)
+        else:
+            messagebox.showerror("Errore", "Invio fallito. Connessione persa.")
+
+    def display_message(self, message):
+        """Callback per i messaggi in arrivo (anche da altri thread)."""
+        if message.startswith("---") or message.startswith("Connessione chiusa") \
+                or message.startswith("Welcome to CommNode"):
+            tag = "system"
+        else:
+            tag = "other"
+        self._ui(self._append_text, message, tag)
+
+    def _append_text(self, message, tag):
+        self.chat_area.config(state='normal')
+        self.chat_area.insert(tk.END, message + "\n", tag)
+        self.chat_area.see(tk.END)
+        self.chat_area.config(state='disabled')
+
+    # ------------------------------------------------------------------
+    def on_closing(self):
+        self.client.disconnect()
+        self.root.destroy()
