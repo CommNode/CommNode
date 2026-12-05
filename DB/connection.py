@@ -1,10 +1,18 @@
 import sqlite3
 import hashlib
 import os
+import sys
 from pathlib import Path
 
-# Percorso assoluto del file DB nella stessa cartella di connection.py
-DB_PATH = Path(__file__).parent / "Dati_Accesso.sqlite"
+# Gestione sicura del percorso per script e file compilati (PyInstaller)
+if getattr(sys, 'frozen', False):
+    # Se avviato come eseguibile, salva il DB accanto all'eseguibile
+    BASE_DIR = Path(sys.executable).parent
+else:
+    # Se avviato come script Python normale, usa la cartella del progetto
+    BASE_DIR = Path(__file__).parent
+
+DB_PATH = BASE_DIR / "Dati_Accesso.sqlite"
 
 
 def get_connection():
@@ -43,7 +51,7 @@ def registra_utente(username: str, password: str, ruolo: str = 'client') -> bool
         with get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "INSERT INTO utenti (username, password_hash, ruolo) VALUES (?, ?, ?)",
+                "INSERT INTO utente (username, password_hash, ruolo) VALUES (?, ?, ?)",
                 (username, pwd_cifrata, ruolo)
             )
             conn.commit()
@@ -60,7 +68,7 @@ def verifica_login(username: str, password: str, ip_client: str = "Sconosciuto")
     with get_connection() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT id, password_hash, ruolo, stato_ban FROM utenti WHERE username = ?",
+            "SELECT id_utente, password_hash, ruolo, stato_ban FROM utente WHERE username = ?",
             (username,)
         )
         riga = cursor.fetchone()
@@ -88,7 +96,7 @@ def verifica_login(username: str, password: str, ip_client: str = "Sconosciuto")
         # 3. Controllo Password
         if verifica_password(password, pwd_salvata):
             cursor.execute(
-                "UPDATE utenti SET ultimo_accesso = CURRENT_TIMESTAMP WHERE id = ?",
+                "UPDATE utente SET ultimo_accesso = CURRENT_TIMESTAMP WHERE id_utente = ?",
                 (utente_id,)
             )
             cursor.execute(
@@ -111,8 +119,56 @@ def imposta_ban(username: str, stato: int) -> bool:
     with get_connection() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            "UPDATE utenti SET stato_ban = ? WHERE username = ?",
+            "UPDATE utente SET stato_ban = ? WHERE username = ?",
             (stato, username)
         )
         conn.commit()
         return cursor.rowcount > 0
+
+
+def esiste_amministratore() -> bool:
+    """Verifica se nel database esiste già almeno un utente con ruolo 'admin'."""
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) FROM utente WHERE ruolo = 'admin'")
+        risultato = cursor.fetchone()
+        return risultato[0] > 0
+
+def elimina_utente(username_da_eliminare: str) -> dict:
+    """
+    Elimina un utente (client o admin) dal database in base allo username.
+    Impedisce la cancellazione se è l'ultimo amministratore rimasto.
+    """
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        
+        # 1. Recupera ID e ruolo dell'utente
+        cursor.execute("SELECT id_utente, ruolo FROM utente WHERE username = ?", (username_da_eliminare,))
+        riga = cursor.fetchone()
+        
+        if not riga:
+            return {"successo": False, "messaggio": "Utente non trovato nel database."}
+            
+        utente_id, ruolo = riga
+        
+        # 2. Controllo di sicurezza: se è admin, verifica che non sia l'ultimo rimasto
+        if ruolo == 'admin':
+            cursor.execute("SELECT COUNT(*) FROM utente WHERE ruolo = 'admin'")
+            num_admin = cursor.fetchone()[0]
+            if num_admin <= 1:
+                return {"successo": False, "messaggio": "Impossibile eliminare l'unico amministratore del sistema!"}
+
+        # 3. Elimina i log associati (chiave esterna) e poi l'utente
+        cursor.execute("DELETE FROM log_accessi WHERE utente_id = ?", (utente_id,))
+        cursor.execute("DELETE FROM utente WHERE id_utente = ?", (utente_id,))
+        conn.commit()
+        
+        return {"successo": True, "messaggio": f"Utente '{username_da_eliminare}' eliminato con successo."}
+
+
+def ottieni_tutti_gli_utenti() -> list:
+    """Restituisce la lista di tutti gli utenti registrati nel database."""
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT username, ruolo, stato_ban, ultimo_accesso FROM utente")
+        return cursor.fetchall()
