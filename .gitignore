@@ -1,3 +1,4 @@
-/.venv
-/Client/__pycache__
-/Server/__pychache__
+.venv/
+__pycache__/
+*.py[cod]
+.idea/
