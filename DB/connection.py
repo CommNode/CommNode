@@ -1,232 +1,248 @@
-import sqlite3
 import hashlib
-import os
-import sys
+import hmac
 import logging
+import os
+import sqlite3
+import sys
 from pathlib import Path
-from typing import Optional, Dict, Any, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-# Attempt to import argon2 for improved password hashing
-# Falls back to PBKDF2-HMAC-SHA256 if argon2 is not available
+# argon2-cffi e' opzionale: se manca si usa PBKDF2 (nella libreria standard).
 try:
     from argon2 import PasswordHasher
-    from argon2.exceptions import LibraryFailed
-    ARGON2_AVAILABLE = True
-    ARGON2_MIN_COST = 3  # Minimum memory cost for argon2
+    from argon2.exceptions import VerificationError
+    _argon2 = PasswordHasher()  # parametri predefiniti raccomandati dalla libreria
 except ImportError:
-    ARGON2_AVAILABLE = False
-    PasswordHasher = None
+    _argon2 = None
+    VerificationError = ValueError
 
 # Gestione sicura del percorso per script e file compilati (PyInstaller)
 if getattr(sys, 'frozen', False):
     # Se avviato come eseguibile, salva il DB accanto all'eseguibile
     BASE_DIR = Path(sys.executable).parent
 else:
-    # Se avviato come script Python normale, usa la cartella del progetto
-    BASE_DIR = Path(__file__).parent
+    # Se avviato come script Python normale, usa la cartella DB del progetto
+    BASE_DIR = Path(__file__).resolve().parent
 
-DB_PATH = BASE_DIR / "Dati_Accesso.sqlite"
+# Il file si chiama sempre Dati_Accesso.sqlite. COMMNODE_DB_PATH permette di
+# spostarlo (es. Docker, test) senza modificare il codice.
+_percorso_env = os.getenv("COMMNODE_DB_PATH")
+DB_PATH = Path(_percorso_env) if _percorso_env else BASE_DIR / "Dati_Accesso.sqlite"
 
-# Logger per il modulo DB
+RUOLI_VALIDI = ("client", "admin")
+MSG_CREDENZIALI = "Credenziali non valide"
+
+PBKDF2_ITERAZIONI = 600_000          # formato attuale di riserva (senza argon2)
+PBKDF2_ITERAZIONI_LEGACY = 100_000   # vecchio formato 'salt:hash'
+
 logger = logging.getLogger(__name__)
-logger.setLevel(logging.INFO)
+
+
+# --- SCHEMA DEL DATABASE ---
+# Unica fonte dello schema: il DB viene creato da qui al primo avvio.
+# DB/schema.sql non serve piu' a runtime.
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS utente (
+    id_utente INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    ruolo TEXT NOT NULL DEFAULT 'client' CHECK (ruolo IN ('client', 'admin')),
+    stato_ban INTEGER NOT NULL DEFAULT 0 CHECK (stato_ban IN (0, 1)),
+    ultimo_accesso TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS log_accessi (
+    id_log_accessi INTEGER PRIMARY KEY AUTOINCREMENT,
+    utente_id INTEGER,
+    indirizzo_ip TEXT,
+    timestamp TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    esito INTEGER NOT NULL CHECK (esito IN (0, 1)),
+    FOREIGN KEY (utente_id) REFERENCES utente(id_utente)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ruolo ON utente(ruolo);
+CREATE INDEX IF NOT EXISTS idx_log_utente ON log_accessi(utente_id);
+"""
+
+# Garantisce a livello di database che esista al massimo UN amministratore.
+INDICE_UNICO_ADMIN = (
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_unico_admin "
+    "ON utente(ruolo) WHERE ruolo = 'admin'"
+)
+
+
+class _Connessione(sqlite3.Connection):
+    """Connessione che si CHIUDE all'uscita dal blocco 'with'.
+
+    Il comportamento predefinito di sqlite3 fa solo commit/rollback e lascia
+    la connessione aperta: ogni chiamata ne apriva una nuova senza chiuderla.
+    Cosi' 'with get_connection() as conn:' continua a funzionare ovunque
+    (anche in Server_GUI) ma senza lasciare connessioni aperte.
+    """
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            return super().__exit__(exc_type, exc_value, traceback)
+        finally:
+            self.close()
 
 
 def get_connection() -> sqlite3.Connection:
     """Restituisce una connessione al DB attivando il controllo sulle chiavi esterne."""
-    logger.debug("Aperta connessione al database %s", DB_PATH)
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, factory=_Connessione)
     conn.execute("PRAGMA foreign_keys = ON;")
-    logger.info("Connessione al database stabilita")
     return conn
 
 
+def _colonne(conn: sqlite3.Connection, tabella: str) -> set:
+    return {riga[1] for riga in conn.execute(f"PRAGMA table_info({tabella})")}
+
+
 def init_db() -> None:
-    """Inizializza il database creando le tabelle se non esistono.
-    
-    Esegue migrazioni backward-compatible e crea indici per performance.
-    """
-    logger.info("Inizializzazione database...")
+    """Crea Dati_Accesso.sqlite se non esiste e porta lo schema all'ultima versione."""
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    appena_creato = not DB_PATH.exists()
+
     conn = get_connection()
-    cursor = conn.cursor()
-
-    # Crea tabella utente se non esiste
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS utente (
-            id_utente INTEGER PRIMARY KEY AUTOINCREMENT,
-            username TEXT UNIQUE NOT NULL,
-            password_hash TEXT NOT NULL,
-            ruolo TEXT NOT NULL DEFAULT 'client',
-            stato_ban INTEGER NOT NULL DEFAULT 0,
-            ultimo_accesso TIMESTAMP
-        )
-    """)
-
-    # Aggiunge colonna ultimo_accesso se mancante (migrazione da versioni vecchie)
     try:
-        cursor.execute("ALTER TABLE utente ADD COLUMN ultimo_accesso TIMESTAMP")
-    except sqlite3.OperationalError:
-        # Colonna già esistente, ignore
-        pass
+        conn.executescript(SCHEMA)
 
-    # Crea tabella log_accessi se non esiste
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS log_accessi (
-            id_log_accessi INTEGER PRIMARY KEY AUTOINCREMENT,
-            utente_id INTEGER,
-            indirizzo_ip TEXT,
-            timestamp TEXT,
-            esito INTEGER,
-            FOREIGN KEY (utente_id) REFERENCES utente(id_utente)
-        )
-    """)
+        # Migrazioni per database creati da versioni precedenti
+        if "ultimo_accesso" not in _colonne(conn, "utente"):
+            conn.execute("ALTER TABLE utente ADD COLUMN ultimo_accesso TIMESTAMP")
+        if "timestamp" not in _colonne(conn, "log_accessi"):
+            conn.execute("ALTER TABLE log_accessi ADD COLUMN timestamp TEXT")
 
-    # Aggiunge colonna data_ora se mancante (migrazione da versioni vecchie)
-    try:
-        cursor.execute("ALTER TABLE log_accessi ADD COLUMN data_ora TEXT")
-    except sqlite3.OperationalError:
-        # Colonna già esistente, ignore
-        pass
+        try:
+            conn.execute(INDICE_UNICO_ADMIN)
+        except sqlite3.IntegrityError:
+            logger.warning("Esistono piu' amministratori: indice di unicita' non creato.")
+        conn.commit()
+    finally:
+        conn.close()
 
-    # Crea indici per performance sulle query frequenti
-    try:
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_username ON utente(username)")
-    except sqlite3.OperationalError:
-        pass
-
-    try:
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_ruolo ON utente(ruolo)")
-    except sqlite3.OperationalError:
-        pass
-
-    try:
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_esito ON log_accessi(esito)")
-    except sqlite3.OperationalError:
-        pass
-
-    conn.commit()
-    conn.close()
+    if appena_creato:
+        # Il file contiene hash di password: leggibile solo dal proprietario
+        # (su Windows questa chiamata ha effetto limitato).
+        try:
+            os.chmod(DB_PATH, 0o600)
+        except OSError:
+            pass
+        logger.info("Creato nuovo database in %s", DB_PATH)
 
 
 # --- SICUREZZA PASSWORD ---
 
 def cifra_password(password: str) -> str:
-    """Genera un salt casuale e cifra la password.
-    
-    Utilizza argon2 se disponibile (più sicuro e performante di PBKDF2),
-    altrimenti cade back su PBKDF2-HMAC-SHA256 per compatibilità.
-    
-    Args:
-        password: Inserisci la password in chiaro da hashare.
-    
+    """Cifra la password con un salt casuale.
+
+    Usa argon2 se installato (pacchetto argon2-cffi), altrimenti PBKDF2-HMAC-SHA256.
+
     Returns:
-        Stringa nel formato 'salt_hex:hash_hex' da salvare nel database.
-        Il formato include il sale e l'hash nell'argon2 standard quando disponibile.
+        Hash da salvare nel database, in uno di questi formati:
+        - '$argon2id$...'                               (argon2)
+        - 'pbkdf2_sha256$iterazioni$salt_hex$hash_hex'  (riserva)
     """
-    if ARGON2_AVAILABLE:
-        try:
-            password_bytes = password.encode('utf-8')
-            hasher = PasswordHasher(time_cost=2, memory_cost=ARGON2_MIN_COST * 1024, parallelism=2, hash_len=32, salt_len=16)
-            hashed = hasher.hash(password_bytes)
-            # argon2 restituisce l'hash completo; estraiamo salt e hash per il formato compatibile
-            # Formato: $argon2id$m=1024,t=2,p=2$slate$hash
-            # Per compatibilità con il formato 'salt:hash' esistente, convertiamo
-            import base64
-            # argon2 hash format: $argon2id$m= memoria,t= tempo,p= parallelo$sal$hash
-            # Estraiamo i componenti
-            parts = hashed.split('$')
-            # parts[2] = 'm=1024', parts[3] = 't=2', parts[4] = 'p=2', parts[5] = 'sal', parts[6] = 'hash'
-            # Ma il formato di output standard di argon2 è diverso; usiamo l'output diretto
-            # Per compatibilità, restituiamo l'hash argon2 completo in formato riconosciuto
-            return hashed
-        except LibraryFailed:
-            # Fallback a PBKDF2 se argon2 fallisce
-            pass
-    
-    # Fallback PBKDF2-HMAC-SHA256
+    if _argon2 is not None:
+        return _argon2.hash(password)
+
     salt = os.urandom(16)
-    pwd_hash = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt, 100000)
-    return f"{salt.hex()}:{pwd_hash.hex()}"
+    digest = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt, PBKDF2_ITERAZIONI)
+    return f"pbkdf2_sha256${PBKDF2_ITERAZIONI}${salt.hex()}${digest.hex()}"
 
 
 def verifica_password(password_inserita: str, password_salvata: str) -> bool:
     """Confronta la password inserita con l'hash salvato nel DB.
-    
-    Supporta entrambi i formati:
-    - Formato argon2: output completo dell'hash argon2 ($argon2id$...)
-    - Formato legacy: 'salt_hex:hash_hex' (PBKDF2-HMAC-SHA256)
-    
-    Args:
-        password_inserita: Password digitata dall'utente.
-        password_salvata: Hash salvato nel database (può essere argon2 o PBKDF2).
-    
-    Returns:
-        True se la password corrisponde, False altrimenti.
+
+    Riconosce tre formati: argon2, 'pbkdf2_sha256$...' e il vecchio 'salt:hash'.
     """
-    # Prova prima con argon2 (formato completo $argon2id$...)
-    if ARGON2_AVAILABLE:
-        try:
-            from argon2 import PasswordHasher
-            from argon2.exceptions import LibraryFailed
-            
-            # argon2 verify funziona con l'hash completo
-            hasher = PasswordHasher(time_cost=2, memory_cost=ARGON2_MIN_COST * 1024, parallelism=2, hash_len=32, salt_len=16)
-            try:
-                hasher.verify(password_salvata, password_inserita)
-                return True
-            except Exception:
-                # Fallback se verify fallisce per qualsiasi motivo
-                pass
-        except Exception:
-            pass
-    
-    # Fallback formato legacy 'salt:hash' (PBKDF2)
     try:
-        salt_hex, hash_hex = password_salvata.split(':')
-        salt = bytes.fromhex(salt_hex)
-        nuovo_hash = hashlib.pbkdf2_hmac('sha256', password_inserita.encode('utf-8'), salt, 100000)
-        return nuovo_hash.hex() == hash_hex
+        if password_salvata.startswith("$argon2"):
+            if _argon2 is None:
+                logger.warning("Hash argon2 nel DB ma argon2-cffi non e' installato.")
+                return False
+            try:
+                return _argon2.verify(password_salvata, password_inserita)
+            except (VerificationError, ValueError):
+                return False
+
+        if password_salvata.startswith("pbkdf2_sha256$"):
+            _, iterazioni, salt_hex, hash_hex = password_salvata.split("$")
+            iterazioni = int(iterazioni)
+        else:
+            salt_hex, hash_hex = password_salvata.split(":")
+            iterazioni = PBKDF2_ITERAZIONI_LEGACY
+
+        nuovo = hashlib.pbkdf2_hmac(
+            'sha256', password_inserita.encode('utf-8'),
+            bytes.fromhex(salt_hex), iterazioni
+        )
+        # Confronto a tempo costante (non '==') per evitare timing attack
+        return hmac.compare_digest(nuovo.hex(), hash_hex)
     except (ValueError, TypeError):
         return False
 
 
+def hash_da_aggiornare(password_salvata: str) -> bool:
+    """True se l'hash salvato usa un formato o parametri piu' deboli di quelli attuali."""
+    if _argon2 is not None:
+        if password_salvata.startswith("$argon2"):
+            return _argon2.check_needs_rehash(password_salvata)
+        return True
+    return "$" not in password_salvata  # vecchio formato 'salt:hash'
+
+
+# Hash di comodo: serve a impiegare lo stesso tempo anche quando lo username
+# non esiste, cosi' non si capisce dai tempi di risposta quali utenti ci sono.
+_HASH_FITTIZIO = cifra_password(os.urandom(16).hex())
+
+
 # --- OPERAZIONI PER IL SERVER ---
 
+def _registra_log(cursor: sqlite3.Cursor, utente_id: Optional[int], ip: str, esito: int) -> None:
+    """Scrive un tentativo di accesso in log_accessi, con data e ora."""
+    cursor.execute(
+        "INSERT INTO log_accessi (utente_id, indirizzo_ip, timestamp, esito) "
+        "VALUES (?, ?, datetime('now', 'localtime'), ?)",
+        (utente_id, ip, esito)
+    )
+
+
 def registra_utente(username: str, password: str, ruolo: str = 'client') -> bool:
-    """Registra un nuovo utente. Restituisce False se lo username esiste già.
-    
-    Args:
-        username: Nome univoco dell'utente.
-        password: Password in chiaro (viene hashata internamente).
-        ruolo: Ruolo utente ('client' o 'admin'). Default 'client'.
-    
+    """Registra un nuovo utente.
+
     Returns:
-        True se la registrazione ha successo, False se lo username esiste già.
+        True se la registrazione ha successo, False se lo username esiste gia'
+        (o se esiste gia' un amministratore e si chiede il ruolo 'admin').
+
+    Raises:
+        ValueError: se il ruolo non e' 'client' o 'admin'.
     """
+    if ruolo not in RUOLI_VALIDI:
+        raise ValueError(f"Ruolo non valido: {ruolo!r}")
+
     pwd_cifrata = cifra_password(password)
     try:
-        with get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
+        with get_connection() as conn:  # commit automatico all'uscita
+            conn.execute(
                 "INSERT INTO utente (username, password_hash, ruolo) VALUES (?, ?, ?)",
                 (username, pwd_cifrata, ruolo)
             )
-            conn.commit()
         return True
     except sqlite3.IntegrityError:
         return False
 
 
 def verifica_login(username: str, password: str, ip_client: str = "Sconosciuto") -> Dict[str, Any]:
-    """Verifica le credenziali, registra il tentativo in log_accessi e restituisce:
-    
-    Args:
-        username: Nome utente da verificare.
-        password: Password in chiaro.
-        ip_client: Indirizzo IP del client (opzionale, default "Sconosciuto").
-    
+    """Verifica le credenziali e registra il tentativo in log_accessi.
+
+    Il messaggio di errore e' lo stesso per username inesistente e password
+    errata, cosi' non si puo' scoprire quali utenti sono registrati.
+    Il ban viene comunicato solo a chi conosce la password corretta.
+
     Returns:
-        Dict with chiavi: 'successo' (bool), 'messaggio' (str), 'ruolo' (str|None).
+        Dict con chiavi: 'successo' (bool), 'messaggio' (str), 'ruolo' (str|None).
     """
     with get_connection() as conn:
         cursor = conn.cursor()
@@ -238,132 +254,112 @@ def verifica_login(username: str, password: str, ip_client: str = "Sconosciuto")
 
         # 1. Utente non trovato
         if riga is None:
-            # Inserisci log con utente_id=NULL accettabile (tabella permette NULL)
-            cursor.execute(
-                "INSERT INTO log_accessi (utente_id, indirizzo_ip, esito) VALUES (?, ?, ?)",
-                (None, ip_client, 0)
-            )
-            conn.commit()
-            return {"successo": False, "messaggio": "Utente non trovato", "ruolo": None}
+            verifica_password(password, _HASH_FITTIZIO)
+            _registra_log(cursor, None, ip_client, 0)
+            return {"successo": False, "messaggio": MSG_CREDENZIALI, "ruolo": None}
 
         utente_id, pwd_salvata, ruolo, stato_ban = riga
 
-        # 2. Controllo Ban
+        # 2. Password
+        if not verifica_password(password, pwd_salvata):
+            _registra_log(cursor, utente_id, ip_client, 0)
+            return {"successo": False, "messaggio": MSG_CREDENZIALI, "ruolo": None}
+
+        # 3. Ban (controllato dopo la password)
         if stato_ban == 1:
-            cursor.execute(
-                "INSERT INTO log_accessi (utente_id, indirizzo_ip, esito) VALUES (?, ?, ?)",
-                (utente_id, ip_client, 0)
-            )
-            conn.commit()
+            _registra_log(cursor, utente_id, ip_client, 0)
             return {"successo": False, "messaggio": "Account bannato dal server", "ruolo": None}
 
-        # 3. Controllo Password
-        if verifica_password(password, pwd_salvata):
+        # 4. Accesso riuscito (aggiorna l'hash se usa un formato piu' debole)
+        if hash_da_aggiornare(pwd_salvata):
             cursor.execute(
-                "UPDATE utente SET ultimo_accesso = CURRENT_TIMESTAMP WHERE id_utente = ?",
-                (utente_id,)
+                "UPDATE utente SET password_hash = ? WHERE id_utente = ?",
+                (cifra_password(password), utente_id)
             )
-            cursor.execute(
-                "INSERT INTO log_accessi (utente_id, indirizzo_ip, esito) VALUES (?, ?, ?)",
-                (utente_id, ip_client, 1)
-            )
-            conn.commit()
-            return {"successo": True, "messaggio": "Login effettuato", "ruolo": ruolo}
-        else:
-            cursor.execute(
-                "INSERT INTO log_accessi (utente_id, indirizzo_ip, esito) VALUES (?, ?, ?)",
-                (utente_id, ip_client, 0)
-            )
-            conn.commit()
-            return {"successo": False, "messaggio": "Password errata", "ruolo": None}
+        cursor.execute(
+            "UPDATE utente SET ultimo_accesso = datetime('now', 'localtime') WHERE id_utente = ?",
+            (utente_id,)
+        )
+        _registra_log(cursor, utente_id, ip_client, 1)
+        return {"successo": True, "messaggio": "Login effettuato", "ruolo": ruolo}
 
 
 def imposta_ban(username: str, stato: int) -> Dict[str, Any]:
     """Imposta stato_ban (1 = bannato, 0 = sbannato) per un utente.
-    
-    Args:
-        username: Nome utente.
-        stato: 1 per bannare, 0 per sbannare.
-    
+
     Returns:
-        Dict with chiavi: 'successo' (bool), 'messaggio' (str).
+        Dict con chiavi: 'successo' (bool), 'messaggio' (str).
     """
+    if stato not in (0, 1):
+        return {"successo": False, "messaggio": "Stato ban non valido (usa 0 o 1)."}
+
     with get_connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
+        cursor = conn.execute(
             "UPDATE utente SET stato_ban = ? WHERE username = ?",
             (stato, username)
         )
-        conn.commit()
         if cursor.rowcount == 0:
             return {"successo": False, "messaggio": "Utente non trovato nel database."}
-        return {"successo": True, "messaggio": f"Stato dell'utente '{username}' aggiornato a {'Bannato' if stato == 1 else 'Sbannato'}."}
+        return {
+            "successo": True,
+            "messaggio": f"Stato dell'utente '{username}' aggiornato a {'Bannato' if stato == 1 else 'Sbannato'}."
+        }
 
 
 def esiste_amministratore() -> bool:
-    """Verifica se nel database esiste già almeno un utente con ruolo 'admin'.
-    
-    Returns:
-        True se esiste almeno un amministratore, False altrimenti.
-    """
+    """True se nel database esiste gia' almeno un utente con ruolo 'admin'."""
     with get_connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT COUNT(*) FROM utente WHERE ruolo = 'admin'")
-        risultato = cursor.fetchone()
-        return risultato[0] > 0
+        riga = conn.execute(
+            "SELECT EXISTS(SELECT 1 FROM utente WHERE ruolo = 'admin')"
+        ).fetchone()
+        return bool(riga[0])
+
 
 def elimina_utente(username_da_eliminare: str) -> Dict[str, Any]:
-    """Elimina un utente (client o admin) dal database in base allo username.
-    Impedisce la cancellazione se è l'ultimo amministratore rimasto.
-    
-    Args:
-        username_da_eliminare: Username dell'utente da eliminare.
-    
+    """Elimina un utente (client o admin) in base allo username.
+
+    Impedisce la cancellazione se e' l'ultimo amministratore rimasto.
+
     Returns:
-        Dict with chiavi: 'successo' (bool), 'messaggio' (str).
+        Dict con chiavi: 'successo' (bool), 'messaggio' (str).
     """
     with get_connection() as conn:
         cursor = conn.cursor()
-        
+
         # 1. Recupera ID e ruolo dell'utente
-        cursor.execute("SELECT id_utente, ruolo FROM utente WHERE username = ?", (username_da_eliminare,))
+        cursor.execute(
+            "SELECT id_utente, ruolo FROM utente WHERE username = ?",
+            (username_da_eliminare,)
+        )
         riga = cursor.fetchone()
-        
         if not riga:
             return {"successo": False, "messaggio": "Utente non trovato nel database."}
-            
+
         utente_id, ruolo = riga
-        
-        # 2. Controllo di sicurezza: se è admin, verifica che non sia l'ultimo rimasto
+
+        # 2. Se e' admin, verifica che non sia l'ultimo rimasto
         if ruolo == 'admin':
             cursor.execute("SELECT COUNT(*) FROM utente WHERE ruolo = 'admin'")
-            num_admin = cursor.fetchone()[0]
-            if num_admin <= 1:
+            if cursor.fetchone()[0] <= 1:
                 return {"successo": False, "messaggio": "Impossibile eliminare l'unico amministratore del sistema!"}
 
         # 3. Elimina i log associati (chiave esterna) e poi l'utente
         cursor.execute("DELETE FROM log_accessi WHERE utente_id = ?", (utente_id,))
-        delete_utente = cursor.execute("DELETE FROM utente WHERE id_utente = ?", (utente_id,))
-        conn.commit()
-        
-        # Verifica se la cancellazione ha effettivamente interessato una riga
-        if delete_utente.rowcount == 0:
+        cursor.execute("DELETE FROM utente WHERE id_utente = ?", (utente_id,))
+
+        if cursor.rowcount == 0:
             return {"successo": False, "messaggio": "Errore: impossibile eliminare l'utente (nessuna riga modificata)."}
-        
+
         return {"successo": True, "messaggio": f"Utente '{username_da_eliminare}' eliminato con successo."}
 
 
-def ottieni_tutti_gli_utenti() -> List[Tuple[str, str, int, any]]:
-    """Restituisce la lista di tutti gli utenti registrati nel database.
-    
-    Returns:
-        Lista di tuple (username, ruolo, stato_ban, ultimo_accesso).
-    """
+def ottieni_tutti_gli_utenti() -> List[Tuple[str, str, int, Optional[str]]]:
+    """Restituisce tutti gli utenti come tuple (username, ruolo, stato_ban, ultimo_accesso)."""
     with get_connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT username, ruolo, stato_ban, ultimo_accesso FROM utente")
-        return cursor.fetchall()
+        return conn.execute(
+            "SELECT username, ruolo, stato_ban, ultimo_accesso FROM utente"
+        ).fetchall()
 
 
-# Inizializza il database all'importazione del modulo
+# Crea il database (se manca) all'importazione del modulo
 init_db()
