@@ -19,7 +19,7 @@ class Server:
 
         self.client_connected = {}
         self.lock = threading.Lock()
-        self.in_execution = False
+        self._stop_event = threading.Event()  # Event per sincronizzazione thread-safe
         self._closed = True
 
         self.on_log = None
@@ -47,7 +47,7 @@ class Server:
     # ------------------------------------------------------------------
     def initialize_server(self):
         """Apre le porte TCP e UDP. Solleva OSError se una porta e' occupata."""
-        self.in_execution = True
+        self._stop_event.clear()  # Reset event: server non e' stato fermato
         self._closed = False
 
         try:
@@ -74,7 +74,7 @@ class Server:
         sock = self.udp_sock
 
         def listener():
-            while self.in_execution:
+            while not self._stop_event.is_set():
                 try:
                     data, addr = sock.recvfrom(1024)
                 except socket.timeout:
@@ -94,7 +94,7 @@ class Server:
     def client_connection(self):
         """Loop di accept: da eseguire in un thread separato."""
         try:
-            while self.in_execution:
+            while not self._stop_event.is_set():
                 try:
                     conn, addr = self.server.accept()
                 except socket.timeout:
@@ -112,17 +112,20 @@ class Server:
                     target=self.manage_client, args=(conn, addr), daemon=True
                 ).start()
         except Exception as e:
-            if self.in_execution:
+            if not self._stop_event.is_set():
                 self._log(f"Errore inatteso nel server: {e}")
         finally:
-            self.close_server()
+            # Chiudi il server solo se non e' stato richiesto uno stop esplicito
+            # (evita conflitti con toggle_server che gestisce la chiusura)
+            if not self._stop_event.is_set():
+                self.close_server()
 
     def manage_client(self, conn, addr):
         buffer = b""
         try:
             conn.sendall("Welcome to CommNode!\n".encode())
 
-            while self.in_execution:
+            while not self._stop_event.is_set():
                 data = conn.recv(4096)
                 if not data:
                     break
@@ -161,14 +164,16 @@ class Server:
             try:
                 client.sendall(message.encode())
             except OSError:
-                pass
+                with self.lock:
+                    self.client_connected.pop(client, None)
+                # Rimozione socket morto evita growth illimitata dict e crash successivi
 
     # ------------------------------------------------------------------
     def close_server(self):
         if self._closed:
             return
         self._closed = True
-        self.in_execution = False
+        self._stop_event.set()  # Segnala a tutti i thread di fermarsi
 
         with self.lock:
             for client in list(self.client_connected.keys()):
