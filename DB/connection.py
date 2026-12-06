@@ -30,6 +30,7 @@ _percorso_env = os.getenv("COMMNODE_DB_PATH")
 DB_PATH = Path(_percorso_env) if _percorso_env else BASE_DIR / "Dati_Accesso.sqlite"
 
 RUOLI_VALIDI = ("client", "admin")
+MAX_AMMINISTRATORI = 2
 MSG_CREDENZIALI = "Credenziali non valide"
 
 PBKDF2_ITERAZIONI = 600_000          # formato attuale di riserva (senza argon2)
@@ -65,11 +66,31 @@ CREATE INDEX IF NOT EXISTS idx_ruolo ON utente(ruolo);
 CREATE INDEX IF NOT EXISTS idx_log_utente ON log_accessi(utente_id);
 """
 
-# Garantisce a livello di database che esista al massimo UN amministratore.
-INDICE_UNICO_ADMIN = (
-    "CREATE UNIQUE INDEX IF NOT EXISTS idx_unico_admin "
-    "ON utente(ruolo) WHERE ruolo = 'admin'"
-)
+# Garantisce a livello di database il numero massimo di amministratori.
+# SQLite non ha un vincolo "al massimo N", quindi si usano due trigger:
+# uno blocca l'inserimento di un nuovo admin, l'altro la promozione di un client.
+# Vengono ricreati a ogni avvio, cosi' un cambio di MAX_AMMINISTRATORI e' subito attivo.
+TRIGGER_LIMITE_ADMIN = f"""
+DROP INDEX IF EXISTS idx_unico_admin;
+DROP TRIGGER IF EXISTS trg_limite_admin_insert;
+DROP TRIGGER IF EXISTS trg_limite_admin_update;
+
+CREATE TRIGGER trg_limite_admin_insert
+BEFORE INSERT ON utente
+WHEN NEW.ruolo = 'admin'
+ AND (SELECT COUNT(*) FROM utente WHERE ruolo = 'admin') >= {MAX_AMMINISTRATORI}
+BEGIN
+    SELECT RAISE(ABORT, 'Limite massimo di amministratori raggiunto');
+END;
+
+CREATE TRIGGER trg_limite_admin_update
+BEFORE UPDATE OF ruolo ON utente
+WHEN NEW.ruolo = 'admin' AND OLD.ruolo <> 'admin'
+ AND (SELECT COUNT(*) FROM utente WHERE ruolo = 'admin') >= {MAX_AMMINISTRATORI}
+BEGIN
+    SELECT RAISE(ABORT, 'Limite massimo di amministratori raggiunto');
+END;
+"""
 
 
 class _Connessione(sqlite3.Connection):
@@ -114,10 +135,7 @@ def init_db() -> None:
         if "timestamp" not in _colonne(conn, "log_accessi"):
             conn.execute("ALTER TABLE log_accessi ADD COLUMN timestamp TEXT")
 
-        try:
-            conn.execute(INDICE_UNICO_ADMIN)
-        except sqlite3.IntegrityError:
-            logger.warning("Esistono piu' amministratori: indice di unicita' non creato.")
+        conn.executescript(TRIGGER_LIMITE_ADMIN)
         conn.commit()
     finally:
         conn.close()
@@ -214,7 +232,7 @@ def registra_utente(username: str, password: str, ruolo: str = 'client') -> bool
 
     Returns:
         True se la registrazione ha successo, False se lo username esiste gia'
-        (o se esiste gia' un amministratore e si chiede il ruolo 'admin').
+        (o se si chiede il ruolo 'admin' ma il limite MAX_AMMINISTRATORI e' raggiunto).
 
     Raises:
         ValueError: se il ruolo non e' 'client' o 'admin'.
@@ -313,6 +331,19 @@ def esiste_amministratore() -> bool:
             "SELECT EXISTS(SELECT 1 FROM utente WHERE ruolo = 'admin')"
         ).fetchone()
         return bool(riga[0])
+
+
+def conta_amministratori() -> int:
+    """Restituisce il numero di amministratori registrati."""
+    with get_connection() as conn:
+        return conn.execute(
+            "SELECT COUNT(*) FROM utente WHERE ruolo = 'admin'"
+        ).fetchone()[0]
+
+
+def admin_registrabile() -> bool:
+    """True se c'e' ancora posto per un nuovo amministratore (limite MAX_AMMINISTRATORI)."""
+    return conta_amministratori() < MAX_AMMINISTRATORI
 
 
 def elimina_utente(username_da_eliminare: str) -> Dict[str, Any]:

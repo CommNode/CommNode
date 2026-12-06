@@ -6,7 +6,9 @@ from tkinter import messagebox
 # Aggiunge le directory del progetto al path di Python per consentire gli import
 sys.path.append(os.path.abspath(os.path.dirname(__file__)))
 
-from DB.connection import verifica_login, esiste_amministratore, registra_utente
+from DB.connection import (
+    verifica_login, registra_utente, admin_registrabile, MAX_AMMINISTRATORI
+)
 from GUI.Components.style import (
     FONT_TITLE, FONT_NORMAL, FONT_BOLD, COLOR_SUCCESS, COLOR_INFO
 )
@@ -183,11 +185,11 @@ class CommNodeApp:
             messagebox.showwarning("Campi Vuoti", "Inserisci username e password validi.")
             return
 
-        if ruolo_scelto == "admin" and esiste_amministratore():
+        if ruolo_scelto == "admin" and not admin_registrabile():
             messagebox.showerror(
                 "Registrazione Negata",
-                "Esiste già un Amministratore registrato nel sistema!\n"
-                "Non è possibile registrare un altro account admin."
+                f"Sono già registrati {MAX_AMMINISTRATORI} Amministratori nel sistema!\n"
+                "Un amministratore deve prima eliminarne uno dalla gestione utenti."
             )
             return
 
