@@ -71,7 +71,9 @@ class Client:
         except OSError as e:
             raise Exception(f"Connessione a {server_ip}:{self.port} fallita: {e}")
 
-        sock.settimeout(None)
+        # Impostiamo un timeout ragionevole (2s) per permettere al thread di checkout
+        # lo stato self.connected e prevenire blocchi indefiniti in caso di disconnessione
+        sock.settimeout(2.0)
         self.client = sock
         self.ip_address = server_ip
         self.connected = True
@@ -85,13 +87,24 @@ class Client:
 
     def _listen_server(self, sock, callback_msg):
         buffer = ""
+        MAX_BUFFER = 65536  # Limite 64KB per prevenire memory exhaustion
         try:
             while self.connected:
-                data = sock.recv(4096)
+                try:
+                    data = sock.recv(4096)
+                except socket.timeout:
+                    # Timeout: controllo lo stato di connessione e riprovo
+                    if not self.connected:
+                        break
+                    continue
                 if not data:
                     break
 
                 buffer += data.decode(errors="replace")
+                # Protezione: se il buffer supera la dimensione massima, lo svuotiamo
+                if len(buffer) > MAX_BUFFER:
+                    buffer = ""  # Reset per evitare memory exhaustion
+
                 while "\n" in buffer:
                     line, buffer = buffer.split("\n", 1)
                     if line.strip():
