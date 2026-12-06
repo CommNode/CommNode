@@ -3,6 +3,7 @@ from tkinter import messagebox, scrolledtext
 import threading
 import sys
 import os
+import colorsys
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 from Client.Client import Client
@@ -25,10 +26,18 @@ FONT_CHAT = ("Arial", 11)
 
 
 def _darker(hex_color, factor=0.85):
-    """Restituisce una versione piu' scura del colore (per l'hover)."""
+    """Restituisce una versione piu' scura del colore (per l'hover), mantenendo un contrasto sufficiente.
+    
+    Utilizza colorsys HSV per una variazione di luminosità più naturale rispetto alla moltiplicazione RGB,
+    che può produrre colori illeggibili o con contrasto insufficiente.
+    """
     hex_color = hex_color.lstrip("#")
-    r, g, b = (int(hex_color[i:i + 2], 16) for i in (0, 2, 4))
-    return "#%02x%02x%02x" % (int(r * factor), int(g * factor), int(b * factor))
+    r, g, b = (int(hex_color[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+    h, v, s = colorsys.rgb_to_hsv(r, g, b)
+    # Riduce il valore (brightness) del fattore specificato, ma non oltre un minimo sicuro
+    new_v = max(v * factor, 0.2)  # Minimo 20% di luminosità per garantire contrasto
+    new_r, new_g, new_b = colorsys.hsv_to_rgb(h, s, new_v)
+    return "#%02x%02x%02x" % (int(new_r * 255), int(new_g * 255), int(new_b * 255))
 
 
 class FlatButton(tk.Button):
@@ -279,12 +288,16 @@ class Client_GUI:
             messagebox.showerror("Errore", "Invio fallito. Connessione persa.")
 
     def display_message(self, message):
-        """Callback per i messaggi in arrivo (anche da altri thread)."""
-        if message.startswith("---") or message.startswith("Connessione chiusa") \
-                or message.startswith("Welcome to CommNode"):
-            tag = "system"
-        else:
-            tag = "other"
+        """Callback per i messaggi in arrivo (anche da altri thread).
+        
+        Nota: la tagging basata sul contenuto del messaggio (es. iniziare con "---")
+        può causare tag errati se l'utente digita tali stringhe intenzionalmente.
+        Si consiglia di implementare un protocollo di sistema formale (es. prefisso server-side)
+        per distinguere i messaggi di sistema dai messaggi utente.
+        """
+        # Si usa sempre "other" per evitare tag errati dovuti a messaggi utente che
+        # iniziano involontariamente con "---", "Connessione chiusa", etc.
+        tag = "other"
         self._ui(self._append_text, message, tag)
 
     def _append_text(self, message, tag):
