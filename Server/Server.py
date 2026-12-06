@@ -1,9 +1,18 @@
 import socket
 import threading
+import os
+import time
 from typing import Dict, List, Tuple, Optional
 
-TCP_PORT = 5000
-DISCOVERY_PORT = 5001
+# Porta e porta discovery configurabili tramite variabili d'ambiente
+# Sovrascrivono i valori predefiniti se impostati
+TCP_PORT = int(os.getenv("COMMNODE_TCP_PORT", "5000"))
+DISCOVERY_PORT = int(os.getenv("COMMNODE_DISCOVERY_PORT", "5001"))
+
+# Rate limiting: limita la frequenza dei messaggi per client
+# Impedisce attacchi di flood registrando l'ultimo invio per ciascun client
+client_last_message: Dict[socket.socket, float] = {}
+RATE_LIMIT_SECONDS = float(os.getenv("COMMNODE_RATE_LIMIT", "1.0"))  # Secondi tra un messaggio e l'altro
 
 
 class Server:
@@ -149,12 +158,22 @@ class Server:
                 data = conn.recv(4096)
                 if not data:
                     break
-
+                
+                # Rate limiting: controlla che siano passati abbastanza secondi
+                # dall'ultimo messaggio inviato da questo client
+                current_time = time.time()
+                last_send = client_last_message.get(conn, 0)
+                if current_time - last_send < RATE_LIMIT_SECONDS:
+                    # Messaggio troppo ravvicinato, scartalo ma continua il loop
+                    continue
+                
                 buffer += data
                 while b"\n" in buffer:
                     line, buffer = buffer.split(b"\n", 1)
                     message = line.decode(errors="replace").strip()
                     if message:
+                        # Aggiorna l'ultimo tempo di invio per questo client
+                        client_last_message[conn] = time.time()
                         self.broadcast(f"{addr[0]}:{addr[1]} > {message}\n", conn)
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
             self._log(f"Perdita di connessione con il client {addr[0]}:{addr[1]}")

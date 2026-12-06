@@ -1,28 +1,35 @@
 # CommNode - Dependencies
 # 
 # Questo progetto utilizza principalmente moduli del Python Standard Library.
-# Le seguenti librerie sono opzionali o di sistema, non strettamente richieste
-# per il funzionamento core dell'applicazione.
+# Le seguenti librerie sono opzionali e possono essere installate per funzionalità avanzate.
 #
-# Dipendenze di sistema (es. per distribuzioni Linux):
-# - tk/tcl: inclusi nella maggior parte delle distribuzioni Python
-# - sqlite3: incluso in Python Standard Library
+# Per il tema scuro e le colori avanzati:
+# - nessuna dipendenza esterna richiesta (usa colori definiti nel codice)
 #
-# Per il GUI enhancement opzionale:
-# - pygments: per highlight syntax highlighting nei componenti chat
+# Per l'hashing argon2 (opzionale, migliora sicurezza password):
+# pip install argon2-cffi>=21.0.0
 #
-# Per il deployment su Windows:
-# - pywin32: per funzionalità aggiuntive Windows
+# Per il rate limiting più avanzato:
+# pip install ratelimit>=2.3.0
 #
-# Per sviluppatori:
-# - pytest: per l'esecuzione dei test (opzionale)
-# - black/flake8: per il linting del codice (opzionale)
+# Per il logging strutturato opzionale:
+# pip install structlog>=22.1.0
+#
+# Per il deployment e configurazione avanzata:
+# pip install python-dotenv>=1.0.0  # Per caricare .env file
+#
+# Dipendenze di sistema (già incluse in Python):
+# - tkinter: GUI toolkit (incluse in Python)
+# - sqlite3: Database library (incluse in Python)
+# - hashlib: Cryptographic hashes (incluse in Python)
+# - os, sys, threading: Moduli standard
 
-# Standard Library (incluse in ogni installazione Python):
+# Standard Library (sempre disponibile):
 # - socket, threading, sqlite3, hashlib, os, sys, pathlib
 # - tkinter: GUI toolkit (incluse in Python)
+# - json, base64, decimal: Moduli vari
 
 # Opzionale - installare solo se necessari:
-# pytest>=7.0    # Per l'esecuzione dei test
-# black>=22.0   # Per il code formatting
-# flake8>=6.0   # Per il linting del codice
+# argon2-cffi>=21.0.0  # Hashting password migliore di PBKDF2
+# ratelimit>=2.3.0     # Rate limiting più sofisticato
+# python-dotenv>=1.0.0 # Caricamento variabili d'ambiente da file .env

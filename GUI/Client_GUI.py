@@ -9,21 +9,40 @@ from typing import Optional, Callable, Dict, Any
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 from Client.Client import Client
 
-# Palette
-COL_PRIMARY = "#1565c0"
-COL_SUCCESS = "#2e7d32"
-COL_DANGER = "#c62828"
-COL_NEUTRAL = "#546e7a"
-COL_BG = "#eceff1"
-COL_CARD = "#ffffff"
-COL_OWN_BG = "#d6e8ff"
-COL_OTHER_BG = "#eceff1"
-COL_DISABLED_BG = "#b0bec5"
+from GUI.Components.style import (
+    THEME, get_theme_colors, set_theme, FONT_TITLE, FONT_NORMAL, FONT_BOLD, FONT_CHAT
+)
+
+# Palette colori basata sul tema corrente
+theme_colors = get_theme_colors(THEME)
+COL_PRIMARY = theme_colors["primary"]
+COL_SUCCESS = theme_colors["success"]
+COL_DANGER = theme_colors["error"]
+COL_NEUTRAL = theme_colors["muted"]
+COL_BG = theme_colors["bg"]
+COL_CARD = theme_colors["card"]
+COL_OWN_BG = theme_colors["card"]  # Stesso del card per coerenza
+COL_OTHER_BG = theme_colors["bg"]
+COL_DISABLED_BG = theme_colors["muted"]
 
 FONT_TITLE = ("Arial", 15, "bold")
 FONT_NORMAL = ("Arial", 10)
 FONT_BOLD = ("Arial", 10, "bold")
 FONT_CHAT = ("Arial", 11)
+
+
+# Tooltips e testi di help per i componenti GUI
+# Questi messaggi vengono mostrati quando l'utente passa il mouse su un widget
+TOOLTIPS = {
+    "entry_ip": "Indirizzo IP del server (opzionale). Lascia vuoto per la scoperta automatica nella LAN.",
+    "btn_connect": "Connetti al server. Cerca automaticamente nella rete o usa un indirizzo manuale.",
+    "btn_disconnect": "Disconnetti dal server corrente.",
+    "entry_msg": "Inserisci il tuo messaggio qui. Premi Invio per inviare.",
+    "btn_send": "Invia il messaggio selezionato.",
+    "chk_ban": "Imposta lo stato di bannamento per l'utente selezionato.",
+    "radio_admin": "Seleziona questo ruolo per diventare Amministratore del sistema.",
+    "radio_client": "Seleziona questo ruolo per un account Client standard.",
+}
 
 
 # Typing aliases per maggiore leggibilità
@@ -56,9 +75,18 @@ def _darker(hex_color: Color, factor: float = 0.85) -> Color:
 
 
 class FlatButton(tk.Button):
-    """Pulsante piatto con effetto hover e stato disabilitato leggibile."""
+    """Pulsante piatto con effetto hover, stato disabilitato leggibile e tooltip.
 
-    def __init__(self, parent, text, command, color, **kwargs):
+    Estende tk.Button con:
+    - Effetto hover colore più scuro
+    - Stato disabilitato con colore grigio chiaro
+    - Tooltip contestuale mostrato al passaggio del mouse
+    """
+
+    def __init__(self, parent, text, command, color, tooltip_text: str = "", **kwargs):
+        self._tooltip_text = tooltip_text
+        self._tooltip_id = None
+        
         super().__init__(
             parent, text=text, command=command,
             bg=color, fg="white",
@@ -72,6 +100,11 @@ class FlatButton(tk.Button):
         self._color = color
         self.bind("<Enter>", self._on_enter)
         self.bind("<Leave>", self._on_leave)
+        
+        # Tooltip binding
+        if tooltip_text:
+            self.bind("<Enter>", self._show_tooltip)
+            self.bind("<Leave>", self._hide_tooltip)
 
     def _on_enter(self, _):
         if str(self["state"]) == "normal":
@@ -79,6 +112,8 @@ class FlatButton(tk.Button):
 
     def _on_leave(self, _):
         self._apply_color()
+        # Nascondi tooltip se presente
+        self._hide_tooltip()
 
     def _apply_color(self):
         if str(self["state"]) == "disabled":
@@ -89,6 +124,45 @@ class FlatButton(tk.Button):
     def set_enabled(self, enabled):
         self.config(state="normal" if enabled else "disabled")
         self._apply_color()
+
+    # Metodi tooltip
+    def _show_tooltip(self, event=None):
+        """Mostra il tooltip sopra il widget."""
+        if not self._tooltip_text or not str(self._tooltip_text).strip():
+            return
+        # Crea finestra tooltip
+        x = y = 0
+        # Calcola posizione del mouse rispetto al widget
+        x = self.winfo_rootx() + 20
+        y = self.winfo_rooty() + 20
+        
+        # Crea finestra Toplevel per il tooltip
+        tooltip = tk.Toplevel(self)
+        tooltip.wm_overrideredirect(True)  # Rimuove i bordi e la barra del titolo
+        tooltip.wm_geometry(f"+{x}+{y}")
+        
+        label = tk.Label(
+            tooltip,
+            text=self._tooltip_text,
+            background="#fffff0",
+            foreground="#000000",
+            relief=tk.SOLID, bd=1,
+            font=("Arial", 8, "normal")
+        )
+        label.pack(ipadx=5, ipady=3)
+        
+        # Memorizza riferimento per pulizia successiva
+        self._tooltip_id = (tooltip, label)
+
+    def _hide_tooltip(self, event=None):
+        """Nasconde il tooltip se presente."""
+        if self._tooltip_id:
+            tooltip, label = self._tooltip_id
+            try:
+                tooltip.destroy()
+            except Exception:
+                pass
+            self._tooltip_id = None
 
 
 class Client_GUI:
@@ -149,7 +223,8 @@ class Client_GUI:
 
         self.entry_ip = tk.Entry(
             row_ip, font=FONT_NORMAL, relief=tk.SOLID, bd=1,
-            highlightthickness=0
+            highlightthickness=0,
+            tooltip_text=TOOLTIPS["entry_ip"]
         )
         self.entry_ip.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 0), ipady=3)
 
@@ -160,12 +235,14 @@ class Client_GUI:
 
         self.btn_connect = FlatButton(
             row_btn, "Connetti", self.connessione_automatica, COL_SUCCESS,
+            tooltip_text=TOOLTIPS["btn_connect"],
             font=("Arial", 11, "bold"), pady=8
         )
         self.btn_connect.grid(row=0, column=0, sticky="ew", padx=(0, 5))
 
         self.btn_disconnect = FlatButton(
             row_btn, "Disconnetti", self.disconnetti_manuale, COL_DANGER,
+            tooltip_text=TOOLTIPS["btn_disconnect"],
             font=("Arial", 11, "bold"), pady=8
         )
         self.btn_disconnect.grid(row=0, column=1, sticky="ew", padx=(5, 0))
@@ -175,7 +252,9 @@ class Client_GUI:
         footer.pack(side=tk.BOTTOM, fill=tk.X, pady=(0, 12))
 
         self.btn_close = FlatButton(
-            footer, "Chiudi", self.on_closing, COL_NEUTRAL, padx=22
+            footer, "Chiudi", self.on_closing, COL_NEUTRAL,
+            tooltip_text=TOOLTIPS["btn_close"] if "btn_close" in TOOLTIPS else "Chiudi la finestra corrente",
+            padx=22
         )
         self.btn_close.pack(side=tk.RIGHT)
 
@@ -184,13 +263,15 @@ class Client_GUI:
         bar.pack(side=tk.BOTTOM, fill=tk.X)
 
         self.entry_msg = tk.Entry(
-            bar, font=("Arial", 11), relief=tk.SOLID, bd=1, highlightthickness=0
+            bar, font=("Arial", 11), relief=tk.SOLID, bd=1, highlightthickness=0,
+            tooltip_text=TOOLTIPS["entry_msg"]
         )
         self.entry_msg.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 10), ipady=6)
         self.entry_msg.bind("<Return>", lambda event: self.send_message())
 
         self.btn_send = FlatButton(
-            bar, "Invia", self.send_message, COL_PRIMARY, padx=20, pady=7
+            bar, "Invia", self.send_message, COL_PRIMARY,
+            tooltip_text=TOOLTIPS["btn_send"], padx=20, pady=7
         )
         self.btn_send.pack(side=tk.RIGHT)
 

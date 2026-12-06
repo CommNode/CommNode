@@ -9,21 +9,61 @@ FONT_NORMAL = (FONT_FAMILY, 10)
 FONT_BOLD = (FONT_FAMILY, 10, "bold")
 FONT_MONO = (FONT_FAMILY_MONO, 10)
 FONT_MONO_BOLD = (FONT_FAMILY_MONO, 10, "bold")
+FONT_CHAT = ("Arial", 11)
 
-# --- Colori UI ---
-COLOR_SUCCESS = "#2e7d32"  # Verde
-COLOR_ERROR = "#c62828"    # Rosso
-COLOR_INFO = "#1565c0"     # Blu
-COLOR_TEXT_MAIN = "#000000"
-COLOR_MUTED = "#424242"
-COLOR_SYSTEM = "#2e7d32"
+# --- Temi UI ---
+# Temi disponibili: "light" (predefinito), "dark"
+# Quando si usa il tema dark, i colori sono ottimizzati per sfondi scuri
 
-# --- Configurazione dei tag per le Chat/ScrolledText ---
-def configure_chat_tags(scrolled_text_widget):
-    """Applica i tag di formattazione specifici per la visualizzazione pulita dei messaggi."""
-    # Sostituito "italic" con "" (tondo/normale) ed eliminato l'effetto spaziotura
-    scrolled_text_widget.tag_config("sistema", foreground=COLOR_SYSTEM, font=(FONT_FAMILY_MONO, 10, ""))
-    scrolled_text_widget.tag_config("tu", foreground=COLOR_INFO, font=(FONT_FAMILY_MONO, 10, "bold"))
-    scrolled_text_widget.tag_config("mittente", foreground=COLOR_MUTED, font=(FONT_FAMILY_MONO, 10, "bold"))
-    scrolled_text_widget.tag_config("testo", foreground=COLOR_TEXT_MAIN, font=(FONT_FAMILY_MONO, 10))
-    scrolled_text_widget.tag_config("errore", foreground=COLOR_ERROR, font=(FONT_FAMILY_MONO, 10, "bold"))
+THEME = "light"  # Impostazione predefinita
+
+# Colori tema Light (originali)
+THEME_LIGHT = {
+    "bg": "#eceff1",           # Grigio chiaro sfondo
+    "fg": "#000000",           # Testo nero
+    "primary": "#1565c0",      # Blu principale
+    "success": "#2e7d32",      # Verde successo
+    "error": "#c62828",        # Errore rosso
+    "info": "#1565c0",         # Info blu
+    "muted": "#424242",        # Testo secondario muted
+    "card": "#ffffff",         # Card/container bianco
+    "accent": "#80deea",       # Accento chiaro
+}
+
+# Colori tema Dark (ottimizzati per sfondi scuri)
+THEME_DARK = {
+    "bg": "#2b2b2b",           # Grigio scuro sfondo
+    "fg": "#e0e0e0",           # Testo chiaro
+    "primary": "#90caf9",      # Blu principale chiaro
+    "success": "#4caf50",      # Verde successo più visibile
+    "error": "#ef5350",        # Errore rosso più visibile
+    "info": "#2196f3",         # Info blu più visibile
+    "muted": "#757575",        # Testo secondario muted
+    "card": "#37474f",         # Card/container scuro
+    "accent": "#00acc1",       # Accento chiaro
+}
+
+def get_theme_colors(theme: str = THEME) -> dict:
+    """Restituisce i colori appropriati per il tema specificato.
+    
+    Args:
+        theme: "light" o "dark". Default imposta THEME corrente.
+    
+    Returns:
+        Dict con tutte le colori del tema richiesto.
+    """
+    if theme == "dark":
+        return THEME_DARK
+    return THEME_LIGHT
+
+def set_theme(theme: str) -> None:
+    """Imposta il tema corrente dell'applicazione.
+    
+    Args:
+        theme: "light" o "dark".
+    """
+    global THEME
+    if theme in ("light", "dark"):
+        THEME = theme
+    else:
+        raise ValueError(f"Tema non supportato: {theme}. Usa 'light' o 'dark'.")
