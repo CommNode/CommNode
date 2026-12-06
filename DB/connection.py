@@ -2,7 +2,9 @@ import sqlite3
 import hashlib
 import os
 import sys
+import logging
 from pathlib import Path
+from typing import Optional, Dict, Any, List, Tuple
 
 # Gestione sicura del percorso per script e file compilati (PyInstaller)
 if getattr(sys, 'frozen', False):
@@ -14,20 +16,26 @@ else:
 
 DB_PATH = BASE_DIR / "Dati_Accesso.sqlite"
 
+# Logger per il modulo DB
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
 
-def get_connection():
+
+def get_connection() -> sqlite3.Connection:
     """Restituisce una connessione al DB attivando il controllo sulle chiavi esterne."""
+    logger.debug("Aperta connessione al database %s", DB_PATH)
     conn = sqlite3.connect(DB_PATH)
     conn.execute("PRAGMA foreign_keys = ON;")
+    logger.info("Connessione al database stabilita")
     return conn
 
 
-def init_db():
+def init_db() -> None:
+    """Inizializza il database creando le tabelle se non esistono.
+    
+    Esegue migrazioni backward-compatible e crea indici per performance.
     """
-    Inizializza il database creando le tabelle se non esistono
-    e aggiungendo colonne mancanti per compatibilità con vecchie versioni.
-    Va chiamata una volta all'avvio dell'applicazione.
-    """
+    logger.info("Inizializzazione database...")
     conn = get_connection()
     cursor = conn.cursor()
 
@@ -92,14 +100,29 @@ def init_db():
 # --- SICUREZZA PASSWORD ---
 
 def cifra_password(password: str) -> str:
-    """Genera un salt casuale e cifra la password usando PBKDF2-HMAC-SHA256."""
+    """Genera un salt casuale e cifra la password usando PBKDF2-HMAC-SHA256.
+    
+    Args:
+        password: Inserisci la password in chiaro da hashare.
+    
+    Returns:
+        Stringa nel formato 'salt_hex:hash_hex' da salvare nel database.
+    """
     salt = os.urandom(16)
     pwd_hash = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt, 100000)
     return f"{salt.hex()}:{pwd_hash.hex()}"
 
 
 def verifica_password(password_inserita: str, password_salvata: str) -> bool:
-    """Confronta la password inserita con l'hash salvato nel DB."""
+    """Confronta la password inserita con l'hash salvato nel DB.
+    
+    Args:
+        password_inserita: Password digitata dall'utente.
+        password_salvata: Hash salvato nel formato 'salt:hash'.
+    
+    Returns:
+        True se la password corrisponde, False altrimenti.
+    """
     try:
         salt_hex, hash_hex = password_salvata.split(':')
         salt = bytes.fromhex(salt_hex)
@@ -112,7 +135,16 @@ def verifica_password(password_inserita: str, password_salvata: str) -> bool:
 # --- OPERAZIONI PER IL SERVER ---
 
 def registra_utente(username: str, password: str, ruolo: str = 'client') -> bool:
-    """Registra un nuovo utente. Restituisce False se lo username esiste già."""
+    """Registra un nuovo utente. Restituisce False se lo username esiste già.
+    
+    Args:
+        username: Nome univoco dell'utente.
+        password: Password in chiaro (viene hashata internamente).
+        ruolo: Ruolo utente ('client' o 'admin'). Default 'client'.
+    
+    Returns:
+        True se la registrazione ha successo, False se lo username esiste già.
+    """
     pwd_cifrata = cifra_password(password)
     try:
         with get_connection() as conn:
@@ -127,10 +159,16 @@ def registra_utente(username: str, password: str, ruolo: str = 'client') -> bool
         return False
 
 
-def verifica_login(username: str, password: str, ip_client: str = "Sconosciuto") -> dict:
-    """
-    Verifica le credenziali, registra il tentativo in log_accessi e restituisce:
-    {"successo": bool, "messaggio": str, "ruolo": str | None}
+def verifica_login(username: str, password: str, ip_client: str = "Sconosciuto") -> Dict[str, Any]:
+    """Verifica le credenziali, registra il tentativo in log_accessi e restituisce:
+    
+    Args:
+        username: Nome utente da verificare.
+        password: Password in chiaro.
+        ip_client: Indirizzo IP del client (opzionale, default "Sconosciuto").
+    
+    Returns:
+        Dict with chiavi: 'successo' (bool), 'messaggio' (str), 'ruolo' (str|None).
     """
     with get_connection() as conn:
         cursor = conn.cursor()
@@ -182,10 +220,15 @@ def verifica_login(username: str, password: str, ip_client: str = "Sconosciuto")
             return {"successo": False, "messaggio": "Password errata", "ruolo": None}
 
 
-def imposta_ban(username: str, stato: int) -> dict:
-    """
-    Imposta stato_ban (1 = bannato, 0 = sbannato) per un utente.
-    Restituisce un dict con 'successo' e 'messaggio' per chiarezza.
+def imposta_ban(username: str, stato: int) -> Dict[str, Any]:
+    """Imposta stato_ban (1 = bannato, 0 = sbannato) per un utente.
+    
+    Args:
+        username: Nome utente.
+        stato: 1 per bannare, 0 per sbannare.
+    
+    Returns:
+        Dict with chiavi: 'successo' (bool), 'messaggio' (str).
     """
     with get_connection() as conn:
         cursor = conn.cursor()
@@ -200,17 +243,26 @@ def imposta_ban(username: str, stato: int) -> dict:
 
 
 def esiste_amministratore() -> bool:
-    """Verifica se nel database esiste già almeno un utente con ruolo 'admin'."""
+    """Verifica se nel database esiste già almeno un utente con ruolo 'admin'.
+    
+    Returns:
+        True se esiste almeno un amministratore, False altrimenti.
+    """
     with get_connection() as conn:
         cursor = conn.cursor()
         cursor.execute("SELECT COUNT(*) FROM utente WHERE ruolo = 'admin'")
         risultato = cursor.fetchone()
         return risultato[0] > 0
 
-def elimina_utente(username_da_eliminare: str) -> dict:
-    """
-    Elimina un utente (client o admin) dal database in base allo username.
+def elimina_utente(username_da_eliminare: str) -> Dict[str, Any]:
+    """Elimina un utente (client o admin) dal database in base allo username.
     Impedisce la cancellazione se è l'ultimo amministratore rimasto.
+    
+    Args:
+        username_da_eliminare: Username dell'utente da eliminare.
+    
+    Returns:
+        Dict with chiavi: 'successo' (bool), 'messaggio' (str).
     """
     with get_connection() as conn:
         cursor = conn.cursor()
@@ -243,8 +295,12 @@ def elimina_utente(username_da_eliminare: str) -> dict:
         return {"successo": True, "messaggio": f"Utente '{username_da_eliminare}' eliminato con successo."}
 
 
-def ottieni_tutti_gli_utenti() -> list:
-    """Restituisce la lista di tutti gli utenti registrati nel database."""
+def ottieni_tutti_gli_utenti() -> List[Tuple[str, str, int, any]]:
+    """Restituisce la lista di tutti gli utenti registrati nel database.
+    
+    Returns:
+        Lista di tuple (username, ruolo, stato_ban, ultimo_accesso).
+    """
     with get_connection() as conn:
         cursor = conn.cursor()
         cursor.execute("SELECT username, ruolo, stato_ban, ultimo_accesso FROM utente")

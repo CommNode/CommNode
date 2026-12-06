@@ -4,6 +4,7 @@ import threading
 import sys
 import os
 import colorsys
+from typing import Optional, Callable, Dict, Any
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 from Client.Client import Client
@@ -25,11 +26,25 @@ FONT_BOLD = ("Arial", 10, "bold")
 FONT_CHAT = ("Arial", 11)
 
 
-def _darker(hex_color, factor=0.85):
-    """Restituisce una versione piu' scura del colore (per l'hover), mantenendo un contrasto sufficiente.
+# Typing aliases per maggiore leggibilità
+Color = str
+Font = tuple
+
+
+def _darker(hex_color: Color, factor: float = 0.85) -> Color:
+    """Restituisce una versione più scura del colore (per l'hover), mantenendo un contrasto sufficiente.
     
     Utilizza colorsys HSV per una variazione di luminosità più naturale rispetto alla moltiplicazione RGB,
     che può produrre colori illeggibili o con contrasto insufficiente.
+    
+    Args:
+        hex_color: Colore in formato esadecimale (es. '#1565c0').
+        factor: Fattore di oscuramento (0.0 = nero, 1.0 = colore originale).
+                Valore predefinito 0.85 mantiene buona leggibilità.
+    
+    Returns:
+        Colore in formato esadecimale più scuro, garantito almeno al 20% di luminosità
+        per un contrasto sufficiente su sfondi chiari.
     """
     hex_color = hex_color.lstrip("#")
     r, g, b = (int(hex_color[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
