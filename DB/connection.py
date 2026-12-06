@@ -22,6 +22,73 @@ def get_connection():
     return conn
 
 
+def init_db():
+    """
+    Inizializza il database creando le tabelle se non esistono
+    e aggiungendo colonne mancanti per compatibilità con vecchie versioni.
+    Va chiamata una volta all'avvio dell'applicazione.
+    """
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    # Crea tabella utente se non esiste
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS utente (
+            id_utente INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT UNIQUE NOT NULL,
+            password_hash TEXT NOT NULL,
+            ruolo TEXT NOT NULL DEFAULT 'client',
+            stato_ban INTEGER NOT NULL DEFAULT 0,
+            ultimo_accesso TIMESTAMP
+        )
+    """)
+
+    # Aggiunge colonna ultimo_accesso se mancante (migrazione da versioni vecchie)
+    try:
+        cursor.execute("ALTER TABLE utente ADD COLUMN ultimo_accesso TIMESTAMP")
+    except sqlite3.OperationalError:
+        # Colonna già esistente, ignore
+        pass
+
+    # Crea tabella log_accessi se non esiste
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS log_accessi (
+            id_log_accessi INTEGER PRIMARY KEY AUTOINCREMENT,
+            utente_id INTEGER,
+            indirizzo_ip TEXT,
+            timestamp TEXT,
+            esito INTEGER,
+            FOREIGN KEY (utente_id) REFERENCES utente(id_utente)
+        )
+    """)
+
+    # Aggiunge colonna data_ora se mancante (migrazione da versioni vecchie)
+    try:
+        cursor.execute("ALTER TABLE log_accessi ADD COLUMN data_ora TEXT")
+    except sqlite3.OperationalError:
+        # Colonna già esistente, ignore
+        pass
+
+    # Crea indici per performance sulle query frequenti
+    try:
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_username ON utente(username)")
+    except sqlite3.OperationalError:
+        pass
+
+    try:
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_ruolo ON utente(ruolo)")
+    except sqlite3.OperationalError:
+        pass
+
+    try:
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_esito ON log_accessi(esito)")
+    except sqlite3.OperationalError:
+        pass
+
+    conn.commit()
+    conn.close()
+
+
 # --- SICUREZZA PASSWORD ---
 
 def cifra_password(password: str) -> str:
@@ -75,6 +142,7 @@ def verifica_login(username: str, password: str, ip_client: str = "Sconosciuto")
 
         # 1. Utente non trovato
         if riga is None:
+            # Inserisci log con utente_id=NULL accettabile (tabella permette NULL)
             cursor.execute(
                 "INSERT INTO log_accessi (utente_id, indirizzo_ip, esito) VALUES (?, ?, ?)",
                 (None, ip_client, 0)
@@ -114,8 +182,11 @@ def verifica_login(username: str, password: str, ip_client: str = "Sconosciuto")
             return {"successo": False, "messaggio": "Password errata", "ruolo": None}
 
 
-def imposta_ban(username: str, stato: int) -> bool:
-    """Imposta stato_ban (1 = bannato, 0 = sbannato) per un utente."""
+def imposta_ban(username: str, stato: int) -> dict:
+    """
+    Imposta stato_ban (1 = bannato, 0 = sbannato) per un utente.
+    Restituisce un dict con 'successo' e 'messaggio' per chiarezza.
+    """
     with get_connection() as conn:
         cursor = conn.cursor()
         cursor.execute(
@@ -123,7 +194,9 @@ def imposta_ban(username: str, stato: int) -> bool:
             (stato, username)
         )
         conn.commit()
-        return cursor.rowcount > 0
+        if cursor.rowcount == 0:
+            return {"successo": False, "messaggio": "Utente non trovato nel database."}
+        return {"successo": True, "messaggio": f"Stato dell'utente '{username}' aggiornato a {'Bannato' if stato == 1 else 'Sbannato'}."}
 
 
 def esiste_amministratore() -> bool:
@@ -160,8 +233,12 @@ def elimina_utente(username_da_eliminare: str) -> dict:
 
         # 3. Elimina i log associati (chiave esterna) e poi l'utente
         cursor.execute("DELETE FROM log_accessi WHERE utente_id = ?", (utente_id,))
-        cursor.execute("DELETE FROM utente WHERE id_utente = ?", (utente_id,))
+        delete_utente = cursor.execute("DELETE FROM utente WHERE id_utente = ?", (utente_id,))
         conn.commit()
+        
+        # Verifica se la cancellazione ha effettivamente interessato una riga
+        if delete_utente.rowcount == 0:
+            return {"successo": False, "messaggio": "Errore: impossibile eliminare l'utente (nessuna riga modificata)."}
         
         return {"successo": True, "messaggio": f"Utente '{username_da_eliminare}' eliminato con successo."}
 
@@ -172,3 +249,7 @@ def ottieni_tutti_gli_utenti() -> list:
         cursor = conn.cursor()
         cursor.execute("SELECT username, ruolo, stato_ban, ultimo_accesso FROM utente")
         return cursor.fetchall()
+
+
+# Inizializza il database all'importazione del modulo
+init_db()
