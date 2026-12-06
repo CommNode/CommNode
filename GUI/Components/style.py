@@ -43,12 +43,13 @@ THEME_DARK = {
     "accent": "#00acc1",       # Accento chiaro
 }
 
+
 def get_theme_colors(theme: str = THEME) -> dict:
     """Restituisce i colori appropriati per il tema specificato.
-    
+
     Args:
         theme: "light" o "dark". Default imposta THEME corrente.
-    
+
     Returns:
         Dict con tutte le colori del tema richiesto.
     """
@@ -56,9 +57,10 @@ def get_theme_colors(theme: str = THEME) -> dict:
         return THEME_DARK
     return THEME_LIGHT
 
+
 def set_theme(theme: str) -> None:
     """Imposta il tema corrente dell'applicazione.
-    
+
     Args:
         theme: "light" o "dark".
     """
@@ -67,3 +69,8 @@ def set_theme(theme: str) -> None:
         THEME = theme
     else:
         raise ValueError(f"Tema non supportato: {theme}. Usa 'light' o 'dark'.")
+
+_colors = get_theme_colors(THEME)
+COLOR_SUCCESS = _colors["success"]
+COLOR_ERROR = _colors["error"]
+COLOR_INFO = _colors["info"]

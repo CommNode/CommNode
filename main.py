@@ -1,11 +1,15 @@
 import sys
 import os
-import threading
 import tkinter as tk
-from tkinter import messagebox, ttk, scrolledtext
+from tkinter import messagebox
 
 # Aggiunge le directory del progetto al path di Python per consentire gli import
 sys.path.append(os.path.abspath(os.path.dirname(__file__)))
+
+from DB.connection import verifica_login, esiste_amministratore, registra_utente
+from GUI.Components.style import (
+    FONT_TITLE, FONT_NORMAL, FONT_BOLD, COLOR_SUCCESS, COLOR_INFO
+)
 
 # Carica configurazione da variabili d'ambiente con valori di default
 # Questo permette di personalizzare la porta, l'host e altre impostazioni
@@ -24,6 +28,15 @@ class CommNodeApp:
         self.root.resizable(False, False)
 
         self.ruolo_autenticato = None
+
+        # Widget creati nelle varie schermate: inizializzati qui per evitare
+        # il warning "attributo definito fuori da __init__".
+        self.entry_login_user = None
+        self.entry_login_pass = None
+        self.entry_reg_user = None
+        self.entry_reg_pass = None
+        self.ruolo_var = None
+
         self.mostra_schermata_iniziale()
 
     def pulisci_finestra(self):
@@ -190,31 +203,25 @@ class CommNodeApp:
         )
         self.mostra_schermata_login()
 
-    def _switch_frame(self, new_frame_class, *args, **kwargs):
-        """Switcha tra frame diversi all'interno della stessa finestra root.
-        
-        Invece di distruggere e ricreare tk.Tk(), questo metodo rimuove
-        tutti i widget attuali e ne aggiunge un nuovo, riutilizzando la stessa
-        finestra principale. Questo previene perdite di risorse e mantiene
-        uno stato di finestra più stabile.
-        
-        Args:
-            new_frame_class: Classe del frame/widgets da mostrare.
-            *args, **kwargs: Argomenti da passare al costruttore del frame.
-        """
-        # Rimuove tutti i widget dalla root
-        for widget in self.root.winfo_children():
-            widget.destroy()
-        
-        # Crea e mostra il nuovo frame
-        new_frame = new_frame_class(self.root, *args, **kwargs)
-        new_frame.pack(fill=tk.BOTH, expand=True)
-    
+    # ==========================================
+    # 4. SCHERMATE POST-LOGIN (prima mancanti)
+    # ==========================================
+    # Gli import sono "lazy" (dentro il metodo) per non caricare le GUI
+    # finche' non servono.
+    def show_admin_dashboard(self):
+        from GUI.Server_GUI import Server_GUI
+        Server_GUI().avvia_grafica()
+
+    def show_client_gui(self):
+        from GUI.Client_GUI import Client_GUI
+        root = tk.Tk()
+        Client_GUI(root)
+        root.mainloop()
+
     def run(self):
         self.root.mainloop()
 
         # Il login e' terminato: apre la schermata in base al ruolo
-        # Utilizza il pattern di switching di frame invece di creare nuove finestre
         if self.ruolo_autenticato == "admin":
             self.show_admin_dashboard()
         elif self.ruolo_autenticato:
