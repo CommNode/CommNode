@@ -3,38 +3,109 @@ from tkinter import messagebox, scrolledtext
 import threading
 import sys
 import os
+import colorsys
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 from Client.Client import Client
 
-# Palette
-COL_PRIMARY = "#1565c0"
-COL_SUCCESS = "#2e7d32"
-COL_DANGER = "#c62828"
-COL_NEUTRAL = "#546e7a"
-COL_BG = "#eceff1"
-COL_CARD = "#ffffff"
-COL_OWN_BG = "#d6e8ff"
-COL_OTHER_BG = "#eceff1"
-COL_DISABLED_BG = "#b0bec5"
+from GUI.Components.style import (
+    THEME, get_theme_colors, FONT_NORMAL, FONT_BOLD, FONT_CHAT
+)
 
-FONT_TITLE = ("Arial", 15, "bold")
-FONT_NORMAL = ("Arial", 10)
-FONT_BOLD = ("Arial", 10, "bold")
-FONT_CHAT = ("Arial", 11)
+# Palette colori basata sul tema corrente
+theme_colors = get_theme_colors(THEME)
+COL_PRIMARY = theme_colors["primary"]
+COL_SUCCESS = theme_colors["success"]
+COL_DANGER = theme_colors["error"]
+COL_NEUTRAL = theme_colors["muted"]
+COL_BG = theme_colors["bg"]
+COL_CARD = theme_colors["card"]
+COL_OWN_BG = theme_colors["card"]  # Stesso del card per coerenza
+COL_OTHER_BG = theme_colors["bg"]
+COL_DISABLED_BG = theme_colors["muted"]
+
+# Titolo dell'header di questa finestra (piu' grande di FONT_TITLE dello style).
+# Nome diverso per non ridefinire una costante importata.
+FONT_HEADER = ("Arial", 15, "bold")
 
 
-def _darker(hex_color, factor=0.85):
-    """Restituisce una versione piu' scura del colore (per l'hover)."""
+# Tooltips e testi di help per i componenti GUI
+# Questi messaggi vengono mostrati quando l'utente passa il mouse su un widget
+TOOLTIPS = {
+    "entry_ip": "Indirizzo IP del server (opzionale). Lascia vuoto per la scoperta automatica nella LAN.",
+    "btn_connect": "Connetti al server. Cerca automaticamente nella rete o usa un indirizzo manuale.",
+    "btn_disconnect": "Disconnetti dal server corrente.",
+    "entry_msg": "Inserisci il tuo messaggio qui. Premi Invio per inviare.",
+    "btn_send": "Invia il messaggio selezionato.",
+    "btn_close": "Chiudi la finestra corrente.",
+}
+
+# Typing alias per maggiore leggibilita'
+Color = str
+
+
+def _darker(hex_color: Color, factor: float = 0.85) -> Color:
+    """Restituisce una versione piu' scura del colore (per l'hover).
+
+    Usa HSV: riduce solo la luminosita' (V), mantenendo tinta e saturazione.
+    Garantisce almeno il 20% di luminosita' per non finire in un nero illeggibile.
+
+    Args:
+        hex_color: Colore in formato esadecimale (es. '#1565c0').
+        factor: Fattore di oscuramento (0.0 = nero, 1.0 = colore originale).
+    """
     hex_color = hex_color.lstrip("#")
-    r, g, b = (int(hex_color[i:i + 2], 16) for i in (0, 2, 4))
-    return "#%02x%02x%02x" % (int(r * factor), int(g * factor), int(b * factor))
+    r, g, b = (int(hex_color[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+    # NB: colorsys.rgb_to_hsv restituisce (h, s, v), in questo ordine.
+    h, s, v = colorsys.rgb_to_hsv(r, g, b)
+    new_v = max(v * factor, 0.2)
+    new_r, new_g, new_b = colorsys.hsv_to_rgb(h, s, new_v)
+    return "#%02x%02x%02x" % (int(new_r * 255), int(new_g * 255), int(new_b * 255))
+
+
+class ToolTip:
+    """Tooltip generico per qualsiasi widget tkinter.
+
+    I bind usano add="+" cosi' non sovrascrivono gli altri eventi
+    <Enter>/<Leave> gia' associati al widget (es. l'hover dei pulsanti).
+    """
+
+    def __init__(self, widget, text: str):
+        self.widget = widget
+        self.text = text
+        self._window = None
+        widget.bind("<Enter>", self._show, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<Destroy>", self._hide, add="+")
+
+    def _show(self, _event=None):
+        if self._window or not self.text.strip():
+            return
+        x = self.widget.winfo_rootx() + 20
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
+
+        win = tk.Toplevel(self.widget)
+        win.wm_overrideredirect(True)  # Niente bordi ne' barra del titolo
+        win.wm_geometry(f"+{x}+{y}")
+        tk.Label(
+            win, text=self.text, bg="#fffff0", fg="#000000",
+            relief=tk.SOLID, bd=1, font=("Arial", 8, "normal")
+        ).pack(ipadx=5, ipady=3)
+        self._window = win
+
+    def _hide(self, _event=None):
+        if self._window:
+            try:
+                self._window.destroy()
+            except tk.TclError:
+                pass
+            self._window = None
 
 
 class FlatButton(tk.Button):
-    """Pulsante piatto con effetto hover e stato disabilitato leggibile."""
+    """Pulsante piatto con effetto hover, stato disabilitato leggibile e tooltip."""
 
-    def __init__(self, parent, text, command, color, **kwargs):
+    def __init__(self, parent, text, command, color, tooltip_text: str = "", **kwargs):
         super().__init__(
             parent, text=text, command=command,
             bg=color, fg="white",
@@ -48,6 +119,9 @@ class FlatButton(tk.Button):
         self._color = color
         self.bind("<Enter>", self._on_enter)
         self.bind("<Leave>", self._on_leave)
+
+        if tooltip_text:
+            ToolTip(self, tooltip_text)
 
     def _on_enter(self, _):
         if str(self["state"]) == "normal":
@@ -78,6 +152,19 @@ class Client_GUI:
         self.client = Client()
         self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
 
+        # Widget creati nei metodi _build_*: dichiarati qui per evitare
+        # il warning "attributo definito fuori da __init__".
+        self.status_dot = None
+        self._dot = None
+        self.lbl_status = None
+        self.entry_ip = None
+        self.btn_connect = None
+        self.btn_disconnect = None
+        self.btn_close = None
+        self.entry_msg = None
+        self.btn_send = None
+        self.chat_area = None
+
         self._build_header()
         self._build_connection_bar()
         self._build_footer()      # impacchettato prima della chat: resta sempre visibile
@@ -94,7 +181,7 @@ class Client_GUI:
         header.pack(fill=tk.X)
 
         tk.Label(
-            header, text="CommNode - Chat", font=FONT_TITLE,
+            header, text="CommNode - Chat", font=FONT_HEADER,
             fg="white", bg=COL_PRIMARY
         ).pack(side=tk.LEFT)
 
@@ -123,11 +210,12 @@ class Client_GUI:
             row_ip, text="IP server (opzionale):", font=FONT_NORMAL, bg=COL_BG
         ).pack(side=tk.LEFT)
 
+        # tk.Entry non accetta "tooltip_text": il tooltip si aggiunge con ToolTip
         self.entry_ip = tk.Entry(
-            row_ip, font=FONT_NORMAL, relief=tk.SOLID, bd=1,
-            highlightthickness=0
+            row_ip, font=FONT_NORMAL, relief=tk.SOLID, bd=1, highlightthickness=0
         )
         self.entry_ip.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 0), ipady=3)
+        ToolTip(self.entry_ip, TOOLTIPS["entry_ip"])
 
         row_btn = tk.Frame(bar, bg=COL_BG)
         row_btn.pack(fill=tk.X)
@@ -136,22 +224,25 @@ class Client_GUI:
 
         self.btn_connect = FlatButton(
             row_btn, "Connetti", self.connessione_automatica, COL_SUCCESS,
+            tooltip_text=TOOLTIPS["btn_connect"],
             font=("Arial", 11, "bold"), pady=8
         )
         self.btn_connect.grid(row=0, column=0, sticky="ew", padx=(0, 5))
 
         self.btn_disconnect = FlatButton(
             row_btn, "Disconnetti", self.disconnetti_manuale, COL_DANGER,
+            tooltip_text=TOOLTIPS["btn_disconnect"],
             font=("Arial", 11, "bold"), pady=8
         )
         self.btn_disconnect.grid(row=0, column=1, sticky="ew", padx=(5, 0))
 
     def _build_footer(self):
-        footer = tk.Frame(self.root, bg=COL_BG, padx=15, pady=(0))
+        footer = tk.Frame(self.root, bg=COL_BG, padx=15)
         footer.pack(side=tk.BOTTOM, fill=tk.X, pady=(0, 12))
 
         self.btn_close = FlatButton(
-            footer, "Chiudi", self.on_closing, COL_NEUTRAL, padx=22
+            footer, "Chiudi", self.on_closing, COL_NEUTRAL,
+            tooltip_text=TOOLTIPS["btn_close"], padx=22
         )
         self.btn_close.pack(side=tk.RIGHT)
 
@@ -164,9 +255,11 @@ class Client_GUI:
         )
         self.entry_msg.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 10), ipady=6)
         self.entry_msg.bind("<Return>", lambda event: self.send_message())
+        ToolTip(self.entry_msg, TOOLTIPS["entry_msg"])
 
         self.btn_send = FlatButton(
-            bar, "Invia", self.send_message, COL_PRIMARY, padx=20, pady=7
+            bar, "Invia", self.send_message, COL_PRIMARY,
+            tooltip_text=TOOLTIPS["btn_send"], padx=20, pady=7
         )
         self.btn_send.pack(side=tk.RIGHT)
 
@@ -279,13 +372,13 @@ class Client_GUI:
             messagebox.showerror("Errore", "Invio fallito. Connessione persa.")
 
     def display_message(self, message):
-        """Callback per i messaggi in arrivo (anche da altri thread)."""
-        if message.startswith("---") or message.startswith("Connessione chiusa") \
-                or message.startswith("Welcome to CommNode"):
-            tag = "system"
-        else:
-            tag = "other"
-        self._ui(self._append_text, message, tag)
+        """Callback per i messaggi in arrivo (anche da altri thread).
+
+        Si usa sempre il tag "other": distinguere i messaggi di sistema dal
+        contenuto (es. testo che inizia con "---") sarebbe fragile, perche'
+        un utente potrebbe digitarlo di proposito.
+        """
+        self._ui(self._append_text, message, "other")
 
     def _append_text(self, message, tag):
         self.chat_area.config(state='normal')
