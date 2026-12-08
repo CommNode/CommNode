@@ -206,30 +206,37 @@ class CommNodeApp:
         self.mostra_schermata_login()
 
     # ==========================================
-    # 4. SCHERMATE POST-LOGIN (prima mancanti)
+    # 4. SCHERMATE POST-LOGIN
     # ==========================================
-    # Gli import sono "lazy" (dentro il metodo) per non caricare le GUI
-    # finche' non servono.
-    def show_admin_dashboard(self):
+    def show_admin_dashboard(self) -> bool:
         from GUI.Server_GUI import Server_GUI
-        Server_GUI().avvia_grafica()
+        return Server_GUI().avvia_grafica()
 
-    def show_client_gui(self):
+    def show_client_gui(self) -> bool:
         from GUI.Client_GUI import Client_GUI
         root = tk.Tk()
-        Client_GUI(root)
+        gui = Client_GUI(root)
         root.mainloop()
+        return gui.logout_richiesto
 
-    def run(self):
+    def run(self) -> bool:
+        """Mostra il login e, dopo l'accesso, la schermata del ruolo.
+
+        Returns:
+            True se l'utente e' uscito dall'account e va riproposta la
+            schermata di accesso, False se ha chiuso l'applicazione.
+        """
         self.root.mainloop()
 
         # Il login e' terminato: apre la schermata in base al ruolo
         if self.ruolo_autenticato == "admin":
-            self.show_admin_dashboard()
-        elif self.ruolo_autenticato:
-            self.show_client_gui()
+            return self.show_admin_dashboard()
+        if self.ruolo_autenticato:
+            return self.show_client_gui()
+        return False
 
 
 if __name__ == "__main__":
-    app = CommNodeApp()
-    app.run()
+    # Dopo ogni "Esci dall'account" riparte la schermata di accesso
+    while CommNodeApp().run():
+        pass

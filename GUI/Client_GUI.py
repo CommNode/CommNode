@@ -38,6 +38,7 @@ TOOLTIPS = {
     "entry_msg": "Inserisci il tuo messaggio qui. Premi Invio per inviare.",
     "btn_send": "Invia il messaggio selezionato.",
     "btn_close": "Chiudi la finestra corrente.",
+    "btn_logout": "Esci dall'account e torna alla schermata di accesso.",
 }
 
 # Typing alias per maggiore leggibilita'
@@ -161,6 +162,11 @@ class Client_GUI:
         self.btn_connect = None
         self.btn_disconnect = None
         self.btn_close = None
+        self.btn_logout = None
+
+        # True se l'utente ha scelto "Esci dall'account": main.py in questo
+        # caso riporta alla schermata di accesso.
+        self.logout_richiesto = False
         self.entry_msg = None
         self.btn_send = None
         self.chat_area = None
@@ -245,6 +251,13 @@ class Client_GUI:
             tooltip_text=TOOLTIPS["btn_close"], padx=22
         )
         self.btn_close.pack(side=tk.RIGHT)
+
+        # Nome diverso da "Disconnetti", che riguarda solo la connessione al server
+        self.btn_logout = FlatButton(
+            footer, "Esci dall'account", self.esci_dall_account, COL_PRIMARY,
+            tooltip_text=TOOLTIPS["btn_logout"], padx=22
+        )
+        self.btn_logout.pack(side=tk.LEFT)
 
     def _build_input_bar(self):
         bar = tk.Frame(self.root, bg=COL_BG, padx=15, pady=8)
@@ -387,6 +400,11 @@ class Client_GUI:
         self.chat_area.config(state='disabled')
 
     # ------------------------------------------------------------------
+    def esci_dall_account(self):
+        """Esce dall'account: disconnette dal server e riporta alla schermata di accesso."""
+        self.logout_richiesto = True
+        self.on_closing()
+
     def on_closing(self):
         self.client.disconnect()
         self.root.destroy()

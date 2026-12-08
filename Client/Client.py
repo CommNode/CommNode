@@ -1,19 +1,12 @@
+import logging
 import socket
 import threading
-from typing import Optional, Tuple
+from typing import Callable, Optional
+from Client import Get_IP_Address
 
-
-def _ip_locale():
-    """IP della macchina nella LAN (nessun pacchetto viene davvero inviato)."""
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        s.connect(("8.8.8.8", 80))
-        return s.getsockname()[0]
-    except OSError:
-        return None
-    finally:
-        s.close()
-
+TCP_PORT = 5000
+DISCOVERY_PORT = 5001
+logger = logging.getLogger(__name__)
 
 class Client:
     def __init__(self) -> None:
@@ -32,7 +25,7 @@ class Client:
         """
         targets = [("255.255.255.255", DISCOVERY_PORT), ("127.0.0.1", DISCOVERY_PORT)]
 
-        ip = _ip_locale()
+        ip = Get_IP_Address.get_local_ip()
         if ip and ip.count(".") == 3:
             targets.append((ip.rsplit(".", 1)[0] + ".255", DISCOVERY_PORT))  # broadcast /24
 
