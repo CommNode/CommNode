@@ -30,8 +30,8 @@ class ActionButton(ctk.CTkButton):
     VARIANTS = {
         "primary": ("primary", "primary_hover", "primary_text"),
         "secondary": ("surface_alt", "surface_hover", "text"),
-        "danger": ("danger", "danger_hover", "#FFFFFF"),
-        "success": ("success", "success_hover", "#FFFFFF"),
+        "danger": ("danger", "danger_hover", "primary_text"),
+        "success": ("success", "success_hover", "primary_text"),
         "ghost": ("surface", "surface_hover", "text_muted"),
     }
 

@@ -1,410 +1,317 @@
-import tkinter as tk
-from tkinter import messagebox, scrolledtext
-import threading
-import sys
+"""CustomTkinter encrypted chat window for CommNode 1.0.0."""
+
+from __future__ import annotations
+
 import os
-import colorsys
+import threading
+from typing import Any, Dict, Optional
 
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+import customtkinter as ctk
+from tkinter import messagebox
+
 from Client.Client import Client
-
-from GUI.Components.style import (
-    THEME, get_theme_colors, FONT_NORMAL, FONT_BOLD, FONT_CHAT
-)
-
-# Palette colori basata sul tema corrente
-theme_colors = get_theme_colors(THEME)
-COL_PRIMARY = theme_colors["primary"]
-COL_SUCCESS = theme_colors["success"]
-COL_DANGER = theme_colors["error"]
-COL_NEUTRAL = theme_colors["muted"]
-COL_BG = theme_colors["bg"]
-COL_CARD = theme_colors["card"]
-COL_OWN_BG = theme_colors["card"]  # Stesso del card per coerenza
-COL_OTHER_BG = theme_colors["bg"]
-COL_DISABLED_BG = theme_colors["muted"]
-
-# Titolo dell'header di questa finestra (piu' grande di FONT_TITLE dello style).
-# Nome diverso per non ridefinire una costante importata.
-FONT_HEADER = ("Arial", 15, "bold")
-
-
-# Tooltips e testi di help per i componenti GUI
-# Questi messaggi vengono mostrati quando l'utente passa il mouse su un widget
-TOOLTIPS = {
-    "entry_ip": "Indirizzo IP del server (opzionale). Lascia vuoto per la scoperta automatica nella LAN.",
-    "btn_connect": "Connetti al server. Cerca automaticamente nella rete o usa un indirizzo manuale.",
-    "btn_disconnect": "Disconnetti dal server corrente.",
-    "entry_msg": "Inserisci il tuo messaggio qui. Premi Invio per inviare.",
-    "btn_send": "Invia il messaggio selezionato.",
-    "btn_close": "Chiudi la finestra corrente.",
-    "btn_logout": "Esci dall'account e torna alla schermata di accesso.",
-}
-
-# Typing alias per maggiore leggibilita'
-Color = str
-
-
-def _darker(hex_color: Color, factor: float = 0.85) -> Color:
-    """Restituisce una versione piu' scura del colore (per l'hover).
-
-    Usa HSV: riduce solo la luminosita' (V), mantenendo tinta e saturazione.
-    Garantisce almeno il 20% di luminosita' per non finire in un nero illeggibile.
-
-    Args:
-        hex_color: Colore in formato esadecimale (es. '#1565c0').
-        factor: Fattore di oscuramento (0.0 = nero, 1.0 = colore originale).
-    """
-    hex_color = hex_color.lstrip("#")
-    r, g, b = (int(hex_color[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
-    # NB: colorsys.rgb_to_hsv restituisce (h, s, v), in questo ordine.
-    h, s, v = colorsys.rgb_to_hsv(r, g, b)
-    new_v = max(v * factor, 0.2)
-    new_r, new_g, new_b = colorsys.hsv_to_rgb(h, s, new_v)
-    return "#%02x%02x%02x" % (int(new_r * 255), int(new_g * 255), int(new_b * 255))
-
-
-class ToolTip:
-    """Tooltip generico per qualsiasi widget tkinter.
-
-    I bind usano add="+" cosi' non sovrascrivono gli altri eventi
-    <Enter>/<Leave> gia' associati al widget (es. l'hover dei pulsanti).
-    """
-
-    def __init__(self, widget, text: str):
-        self.widget = widget
-        self.text = text
-        self._window = None
-        widget.bind("<Enter>", self._show, add="+")
-        widget.bind("<Leave>", self._hide, add="+")
-        widget.bind("<Destroy>", self._hide, add="+")
-
-    def _show(self, _event=None):
-        if self._window or not self.text.strip():
-            return
-        x = self.widget.winfo_rootx() + 20
-        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
-
-        win = tk.Toplevel(self.widget)
-        win.wm_overrideredirect(True)  # Niente bordi ne' barra del titolo
-        win.wm_geometry(f"+{x}+{y}")
-        tk.Label(
-            win, text=self.text, bg="#fffff0", fg="#000000",
-            relief=tk.SOLID, bd=1, font=("Arial", 8, "normal")
-        ).pack(ipadx=5, ipady=3)
-        self._window = win
-
-    def _hide(self, _event=None):
-        if self._window:
-            try:
-                self._window.destroy()
-            except tk.TclError:
-                pass
-            self._window = None
-
-
-class FlatButton(tk.Button):
-    """Pulsante piatto con effetto hover, stato disabilitato leggibile e tooltip."""
-
-    def __init__(self, parent, text, command, color, tooltip_text: str = "", **kwargs):
-        super().__init__(
-            parent, text=text, command=command,
-            bg=color, fg="white",
-            activebackground=_darker(color), activeforeground="white",
-            disabledforeground="#eceff1",
-            relief=tk.FLAT, bd=0, cursor="hand2",
-            font=kwargs.pop("font", FONT_BOLD),
-            padx=kwargs.pop("padx", 14), pady=kwargs.pop("pady", 6),
-            **kwargs
-        )
-        self._color = color
-        self.bind("<Enter>", self._on_enter)
-        self.bind("<Leave>", self._on_leave)
-
-        if tooltip_text:
-            ToolTip(self, tooltip_text)
-
-    def _on_enter(self, _):
-        if str(self["state"]) == "normal":
-            self.config(bg=_darker(self._color))
-
-    def _on_leave(self, _):
-        self._apply_color()
-
-    def _apply_color(self):
-        if str(self["state"]) == "disabled":
-            self.config(bg=COL_DISABLED_BG, cursor="arrow")
-        else:
-            self.config(bg=self._color, cursor="hand2")
-
-    def set_enabled(self, enabled):
-        self.config(state="normal" if enabled else "disabled")
-        self._apply_color()
+from Core import config
+from GUI.Components import theme, widgets
 
 
 class Client_GUI:
-    def __init__(self, root):
-        self.root = root
-        self.root.title("CommNode - Chat")
-        self.root.geometry("560x640")
-        self.root.minsize(460, 520)
-        self.root.configure(bg=COL_BG)
-
-        self.client = Client()
-        self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
-
-        # Widget creati nei metodi _build_*: dichiarati qui per evitare
-        # il warning "attributo definito fuori da __init__".
-        self.status_dot = None
-        self._dot = None
-        self.lbl_status = None
-        self.entry_ip = None
-        self.btn_connect = None
-        self.btn_disconnect = None
-        self.btn_close = None
-        self.btn_logout = None
-
-        # True se l'utente ha scelto "Esci dall'account": main.py in questo
-        # caso riporta alla schermata di accesso.
+    def __init__(self, session: Dict[str, Any]) -> None:
+        self.session = session
+        self.username = str(session["username"])
+        self.token = str(session["token"])
         self.logout_richiesto = False
-        self.entry_msg = None
-        self.btn_send = None
-        self.chat_area = None
+        self.pinned_fingerprint: Optional[str] = os.getenv("COMMNODE_SERVER_FINGERPRINT") or None
 
-        self._build_header()
-        self._build_connection_bar()
-        self._build_footer()      # impacchettato prima della chat: resta sempre visibile
-        self._build_input_bar()
-        self._build_chat_area()
+        self.root = ctk.CTk()
+        self.root.title(f"{theme.APP_NAME} {theme.APP_VERSION} — Chat cifrato")
+        self.root.geometry("900x680")
+        self.root.minsize(760, 560)
+        self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
+        self._center_window()
 
-        self._set_stato_connesso(False)
-
-    # ------------------------------------------------------------------
-    # COSTRUZIONE INTERFACCIA
-    # ------------------------------------------------------------------
-    def _build_header(self):
-        header = tk.Frame(self.root, bg=COL_PRIMARY, padx=18, pady=12)
-        header.pack(fill=tk.X)
-
-        tk.Label(
-            header, text="CommNode - Chat", font=FONT_HEADER,
-            fg="white", bg=COL_PRIMARY
-        ).pack(side=tk.LEFT)
-
-        status_frame = tk.Frame(header, bg=COL_PRIMARY)
-        status_frame.pack(side=tk.RIGHT)
-
-        self.status_dot = tk.Canvas(
-            status_frame, width=14, height=14, bg=COL_PRIMARY, highlightthickness=0
+        self.client = Client(
+            username=self.username,
+            token=self.token,
+            expected_fingerprint=self.pinned_fingerprint,
+            on_message=self._on_message,
+            on_disconnect=self._on_disconnect,
+            on_fingerprint=self._confirm_fingerprint,
+            on_status=self._on_status,
         )
-        self.status_dot.pack(side=tk.LEFT, padx=(0, 6))
-        self._dot = self.status_dot.create_oval(2, 2, 12, 12, fill=COL_DANGER, outline="white")
+        self._theme_btn: Optional[widgets.ActionButton] = None
+        self._build_ui()
+        self._set_connected(False)
 
-        self.lbl_status = tk.Label(
-            status_frame, text="Non connesso", font=FONT_BOLD, fg="white", bg=COL_PRIMARY
+    def _center_window(self) -> None:
+        self.root.update_idletasks()
+        w, h = 900, 680
+        x = max(0, (self.root.winfo_screenwidth() - w) // 2)
+        y = max(0, (self.root.winfo_screenheight() - h) // 2)
+        self.root.geometry(f"{w}x{h}+{x}+{y}")
+
+    def _build_ui(self) -> None:
+        p = theme.get_palette()
+        self.root.configure(fg_color=p["bg"])
+
+        # --- Header ---
+        header = ctk.CTkFrame(self.root, fg_color=p["surface"], corner_radius=0, height=64)
+        header.pack(fill="x")
+        header.pack_propagate(False)
+
+        ctk.CTkLabel(
+            header, text="◈  CommNode Chat", font=theme.font(18, "bold"),
+            text_color=p["primary"], anchor="w",
+        ).pack(side="left", padx=(theme.PAD_LG, 16))
+
+        ctk.CTkLabel(
+            header, text=f"👤 {self.username}", font=theme.font(12, "bold"),
+            text_color=p["text"],
+        ).pack(side="left", padx=(0, 14))
+
+        self.badge = widgets.StatusBadge(header, "Non connesso")
+        self.badge.pack(side="right", padx=(10, 12))
+
+        self._theme_btn = widgets.ActionButton(
+            header, text="☾" if theme.current_mode() == "dark" else "☀",
+            variant="secondary", width=44, height=32,
+            command=self._toggle_theme,
         )
-        self.lbl_status.pack(side=tk.LEFT)
+        self._theme_btn.pack(side="right")
 
-    def _build_connection_bar(self):
-        bar = tk.Frame(self.root, bg=COL_BG, padx=15, pady=12)
-        bar.pack(fill=tk.X)
+        # --- Connection bar ---
+        bar = widgets.AppCard(self.root, padding=theme.PAD_MD)
+        bar.pack(fill="x", padx=theme.PAD_LG, pady=(theme.PAD_MD, 8))
 
-        row_ip = tk.Frame(bar, bg=COL_BG)
-        row_ip.pack(fill=tk.X, pady=(0, 8))
-
-        tk.Label(
-            row_ip, text="IP server (opzionale):", font=FONT_NORMAL, bg=COL_BG
-        ).pack(side=tk.LEFT)
-
-        # tk.Entry non accetta "tooltip_text": il tooltip si aggiunge con ToolTip
-        self.entry_ip = tk.Entry(
-            row_ip, font=FONT_NORMAL, relief=tk.SOLID, bd=1, highlightthickness=0
+        ctk.CTkLabel(
+            bar, text="IP server", font=theme.font(11, "bold"),
+            text_color=p["text_muted"], anchor="w",
+        ).pack(side="left", padx=(0, 8))
+        self.entry_ip = ctk.CTkEntry(
+            bar, placeholder_text="Automatico (discovery LAN) oppure 192.168.x.x",
+            height=38, width=300, corner_radius=theme.RADIUS_INPUT,
+            fg_color=p["surface_alt"], border_color=p["border"],
+            text_color=p["text"], placeholder_text_color=p["text_muted"],
+            font=theme.font(12),
         )
-        self.entry_ip.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 0), ipady=3)
-        ToolTip(self.entry_ip, TOOLTIPS["entry_ip"])
-
-        row_btn = tk.Frame(bar, bg=COL_BG)
-        row_btn.pack(fill=tk.X)
-        row_btn.columnconfigure(0, weight=1, uniform="b")
-        row_btn.columnconfigure(1, weight=1, uniform="b")
-
-        self.btn_connect = FlatButton(
-            row_btn, "Connetti", self.connessione_automatica, COL_SUCCESS,
-            tooltip_text=TOOLTIPS["btn_connect"],
-            font=("Arial", 11, "bold"), pady=8
-        )
-        self.btn_connect.grid(row=0, column=0, sticky="ew", padx=(0, 5))
-
-        self.btn_disconnect = FlatButton(
-            row_btn, "Disconnetti", self.disconnetti_manuale, COL_DANGER,
-            tooltip_text=TOOLTIPS["btn_disconnect"],
-            font=("Arial", 11, "bold"), pady=8
-        )
-        self.btn_disconnect.grid(row=0, column=1, sticky="ew", padx=(5, 0))
-
-    def _build_footer(self):
-        footer = tk.Frame(self.root, bg=COL_BG, padx=15)
-        footer.pack(side=tk.BOTTOM, fill=tk.X, pady=(0, 12))
-
-        self.btn_close = FlatButton(
-            footer, "Chiudi", self.on_closing, COL_NEUTRAL,
-            tooltip_text=TOOLTIPS["btn_close"], padx=22
-        )
-        self.btn_close.pack(side=tk.RIGHT)
-
-        # Nome diverso da "Disconnetti", che riguarda solo la connessione al server
-        self.btn_logout = FlatButton(
-            footer, "Esci dall'account", self.esci_dall_account, COL_PRIMARY,
-            tooltip_text=TOOLTIPS["btn_logout"], padx=22
-        )
-        self.btn_logout.pack(side=tk.LEFT)
-
-    def _build_input_bar(self):
-        bar = tk.Frame(self.root, bg=COL_BG, padx=15, pady=8)
-        bar.pack(side=tk.BOTTOM, fill=tk.X)
-
-        self.entry_msg = tk.Entry(
-            bar, font=("Arial", 11), relief=tk.SOLID, bd=1, highlightthickness=0
-        )
-        self.entry_msg.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 10), ipady=6)
-        self.entry_msg.bind("<Return>", lambda event: self.send_message())
-        ToolTip(self.entry_msg, TOOLTIPS["entry_msg"])
-
-        self.btn_send = FlatButton(
-            bar, "Invia", self.send_message, COL_PRIMARY,
-            tooltip_text=TOOLTIPS["btn_send"], padx=20, pady=7
-        )
-        self.btn_send.pack(side=tk.RIGHT)
-
-    def _build_chat_area(self):
-        card = tk.Frame(self.root, bg=COL_CARD, bd=1, relief=tk.SOLID)
-        card.pack(fill=tk.BOTH, expand=True, padx=15, pady=(4, 0))
-
-        self.chat_area = scrolledtext.ScrolledText(
-            card, state='disabled', wrap=tk.WORD, font=FONT_CHAT,
-            bg=COL_CARD, relief=tk.FLAT, bd=0, padx=10, pady=8,
-            spacing1=2, spacing3=4, cursor="arrow"
-        )
-        self.chat_area.pack(fill=tk.BOTH, expand=True)
-
-        self.chat_area.tag_configure(
-            "own", justify="right", background=COL_OWN_BG,
-            foreground="#0d2f5c", lmargin1=70, lmargin2=70, rmargin=8,
-            spacing1=4, spacing3=4
-        )
-        self.chat_area.tag_configure(
-            "other", justify="left", background=COL_OTHER_BG,
-            foreground="#263238", lmargin1=8, lmargin2=8, rmargin=70,
-            spacing1=4, spacing3=4
-        )
-        self.chat_area.tag_configure(
-            "system", justify="center", foreground="#78909c",
-            font=("Arial", 9, "italic"), spacing1=6, spacing3=6
+        self.entry_ip.pack(side="left", fill="x", expand=True, padx=(0, 10))
+        widgets.ToolTip(
+            self.entry_ip,
+            "Lascia vuoto per scoprire automaticamente il server nella LAN; "
+            "l'impronta del server verrà verificata prima di connettersi.",
         )
 
-    # ------------------------------------------------------------------
-    # UTILITA'
-    # ------------------------------------------------------------------
-    def _ui(self, func, *args):
-        """Esegue func nel thread della GUI (sicuro da altri thread)."""
+        self.btn_connect = widgets.ActionButton(
+            bar, text="Connetti", width=130, height=38, command=self.connessione_automatica
+        )
+        self.btn_connect.pack(side="left", padx=(0, 8))
+        self.btn_disconnect = widgets.ActionButton(
+            bar, text="Disconnetti", variant="danger", width=130, height=38,
+            command=self.disconnetti_manuale,
+        )
+        self.btn_disconnect.pack(side="left")
+
+        # --- Chat area ---
+        chat_card = widgets.AppCard(self.root, padding=theme.PAD_SM)
+        chat_card.pack(fill="both", expand=True, padx=theme.PAD_LG, pady=8)
+
+        self.chat_area = ctk.CTkScrollableFrame(
+            chat_card, fg_color=p["surface_alt"], corner_radius=theme.RADIUS_INPUT,
+            border_width=1, border_color=p["border"],
+        )
+        self.chat_area.pack(fill="both", expand=True, padx=6, pady=6)
+
+        # --- Input bar ---
+        input_bar = ctk.CTkFrame(self.root, fg_color=p["bg"], height=60)
+        input_bar.pack(fill="x", padx=theme.PAD_LG, pady=(0, 6))
+        input_bar.pack_propagate(False)
+        self.entry_msg = ctk.CTkEntry(
+            input_bar, placeholder_text="Scrivi un messaggio cifrato...",
+            height=44, corner_radius=theme.RADIUS_INPUT,
+            fg_color=p["surface"], border_color=p["border"],
+            text_color=p["text"], placeholder_text_color=p["text_muted"],
+            font=theme.font(13),
+        )
+        self.entry_msg.pack(side="left", fill="x", expand=True, padx=(0, 10))
+        self.entry_msg.bind("<Return>", lambda _e: self.send_message())
+        self.btn_send = widgets.ActionButton(
+            input_bar, text="Invia  ➤", width=120, height=44,
+            command=self.send_message,
+        )
+        self.btn_send.pack(side="right")
+
+        # --- Footer ---
+        footer = ctk.CTkFrame(self.root, fg_color=p["bg"], height=44)
+        footer.pack(fill="x", padx=theme.PAD_LG, pady=(0, 12))
+        footer.pack_propagate(False)
+        self.lbl_fingerprint = ctk.CTkLabel(
+            footer, text="", font=theme.font(10), text_color=p["text_muted"], anchor="w",
+        )
+        self.lbl_fingerprint.pack(side="left")
+        widgets.ActionButton(
+            footer, text="Esci dall'account", variant="ghost", height=32,
+            command=self.esci_dall_account,
+        ).pack(side="right", padx=(8, 0))
+        widgets.ActionButton(
+            footer, text="Chiudi", variant="secondary", height=32,
+            command=self.on_closing,
+        ).pack(side="right")
+
+    def _toggle_theme(self) -> None:
+        mode = theme.toggle_appearance()
+        self._theme_btn.configure(text="☾" if mode == "dark" else "☀")
+        self.root.configure(fg_color=theme.get_palette()["bg"])
+        # Notify the user that components adopt the new theme on next launch.
+        widgets.Toast(
+            self.root, "Tema aggiornato",
+            "Il tema sarà applicato a tutte le finestre al prossimo avvio.",
+            kind="info", duration_ms=2200,
+        )
+
+    # --- Thread-safe UI helpers -------------------------------------------
+
+    def _ui(self, func, *args) -> None:
         try:
             self.root.after(0, func, *args)
-        except (tk.TclError, RuntimeError):
+        except (RuntimeError, Exception):
             pass
 
-    def _set_stato_connesso(self, connesso, ip=None):
-        """Aggiorna tutti i widget in base allo stato della connessione."""
-        if connesso:
-            self.status_dot.itemconfig(self._dot, fill="#66bb6a")
-            self.lbl_status.config(text=f"Connesso a {ip}" if ip else "Connesso")
-        else:
-            self.status_dot.itemconfig(self._dot, fill=COL_DANGER)
-            self.lbl_status.config(text="Non connesso")
+    def _append_bubble(
+        self, text: str, side: str = "other", sender: str = "", timestamp: Optional[int] = None
+    ) -> None:
+        widgets.ChatBubble(
+            self.chat_area, text=text, side=side, sender=sender, timestamp=timestamp
+        ).pack(anchor="e" if side == "own" else ("center" if side == "system" else "w"),
+               fill="x" if side != "system" else None,
+               padx=8, pady=(4, 8))
+        self.chat_area.update_idletasks()
+        self.chat_area._parent_canvas.yview_moveto(1.0)
 
-        self.btn_connect.set_enabled(not connesso)
-        self.btn_disconnect.set_enabled(connesso)
-        self.btn_send.set_enabled(connesso)
-        self.entry_ip.config(state='disabled' if connesso else 'normal')
-        self.entry_msg.config(state='normal' if connesso else 'disabled')
-        if connesso:
-            self.entry_msg.focus()
+    def _set_connected(self, connected: bool, fingerprint: Optional[str] = None) -> None:
+        p = theme.get_palette()
+        self.badge.set(
+            "Connesso · cifrato" if connected else "Non connesso",
+            p["success"] if connected else p["danger"],
+        )
+        self.btn_connect.configure(state="disabled" if connected else "normal")
+        self.btn_disconnect.configure(state="normal" if connected else "disabled")
+        self.btn_send.configure(state="normal" if connected else "disabled")
+        self.entry_msg.configure(state="normal" if connected else "disabled")
+        self.entry_ip.configure(state="disabled" if connected else "normal")
+        if connected:
+            self.entry_msg.focus_set()
+        if fingerprint:
+            self.lbl_fingerprint.configure(text=f"Identità server: {fingerprint}")
 
-    # ------------------------------------------------------------------
-    # CONNESSIONE / DISCONNESSIONE
-    # ------------------------------------------------------------------
-    def connessione_automatica(self):
+    # --- Server fingerprint TOFU confirmation ------------------------------
+
+    def _confirm_fingerprint(self, full: str, short: str) -> bool:
+        """Called from the network thread: schedule modal prompt on UI thread."""
+        done = threading.Event()
+        answer = {"ok": False}
+
+        def prompt():
+            msg = (
+                f"È la prima connessione a questo server.\n\n"
+                f"Impronta di sicurezza (SHA-256):\n{full}\n\n"
+                "Verifica questa impronta con l'amministratore prima di procedere.\n"
+                "Confermi di fidarti di questo server?"
+            )
+            answer["ok"] = messagebox.askyesno("Verifica identità server", msg)
+            if answer["ok"]:
+                self.pinned_fingerprint = full
+                self._ui(self.lbl_fingerprint.configure, text=f"Identità server: {short}")
+            done.set()
+
+        self._ui(prompt)
+        done.wait(timeout=180)
+        return answer["ok"]
+
+    # --- Connection lifecycle ----------------------------------------------
+
+    def connessione_automatica(self) -> None:
         ip_manuale = self.entry_ip.get().strip() or None
-        self.btn_connect.config(text="Ricerca in corso...")
-        self.btn_connect.set_enabled(False)
-        threading.Thread(target=self._connetti_thread, args=(ip_manuale,), daemon=True).start()
+        self.btn_connect.configure(text="Connessione...")
+        self.btn_connect.configure(state="disabled")
+        threading.Thread(
+            target=self._connetti_thread, args=(ip_manuale,), daemon=True
+        ).start()
 
-    def _connetti_thread(self, ip_manuale):
+    def _connetti_thread(self, ip_manuale: Optional[str]) -> None:
         try:
             ip = self.client.trova_e_connetti(ip_manuale)
-        except Exception as e:
-            self._ui(self._connessione_fallita, str(e))
+        except Exception as exc:
+            self._ui(self._connessione_fallita, str(exc))
+            return
+        if ip is None:
+            self._ui(self._connessione_fallita, "Nessun server CommNode trovato nella rete.")
             return
         self._ui(self._connessione_riuscita, ip)
 
-    def _connessione_fallita(self, errore):
-        self.btn_connect.config(text="Connetti")
-        self._set_stato_connesso(False)
-        messagebox.showerror("Impossibile connettersi", errore)
+    def _connessione_fallita(self, errore: str) -> None:
+        self.btn_connect.configure(text="Connetti")
+        self._set_connected(False)
+        widgets.Toast(self.root, "Connessione non riuscita", errore, kind="error", duration_ms=5000)
 
-    def _connessione_riuscita(self, ip):
-        self.client.on_disconnect = lambda: self._ui(self._connessione_persa)
-        self.client.reception_message(self.display_message)
+    def _connessione_riuscita(self, ip: str) -> None:
+        self.btn_connect.configure(text="Connetti")
+        self._set_connected(True, self.client.server_fingerprint)
+        self._append_bubble(f"Connessione cifrata stabilita con {ip}", side="system")
 
-        self.btn_connect.config(text="Connetti")
-        self._set_stato_connesso(True, ip)
-        self.display_message(f"--- Connesso con successo al server {ip} ---")
+    def _on_status(self, text: str) -> None:
+        if text == "Non connesso":
+            self._ui(self._set_connected, False)
 
-    def _connessione_persa(self):
-        """Il server ha chiuso la connessione."""
-        self.client.disconnect()
-        self._set_stato_connesso(False)
+    def disconnetti_manuale(self) -> None:
+        self.client.disconnect("Disconnesso dal server")
+        self._set_connected(False)
+        self._append_bubble("Disconnesso dal server", side="system")
 
-    def disconnetti_manuale(self):
-        """Disconnessione richiesta dall'utente."""
-        self.client.disconnect()
-        self._set_stato_connesso(False)
-        self.display_message("--- Disconnesso dal server ---")
+    def _on_disconnect(self, reason: str) -> None:
+        self._ui(self._set_connected, False)
+        self._ui(self._append_bubble, f"{reason}", side="system")
 
-    # ------------------------------------------------------------------
-    # MESSAGGI
-    # ------------------------------------------------------------------
-    def send_message(self):
-        msg = self.entry_msg.get().strip()
-        if not msg:
+    def _on_message(self, envelope: Dict[str, Any]) -> None:
+        msg_type = envelope.get("type")
+        data = envelope.get("data", {})
+        if msg_type == "chat":
+            if data.get("sender") != self.username:
+                self._ui(
+                    self._append_bubble,
+                    data.get("text", ""),
+                    "other",
+                    data.get("sender", "Sconosciuto"),
+                    envelope.get("ts"),
+                )
+        elif msg_type == "presence":
+            event = data.get("event")
+            who = data.get("username", "Un utente")
+            if event == "join":
+                self._ui(self._append_bubble, f"{who} si è connesso alla chat", side="system")
+            elif event == "leave":
+                self._ui(self._append_bubble, f"{who} ha lasciato la chat", side="system")
+        elif msg_type == "error":
+            self._ui(self._append_bubble, f"Errore server: {data.get('message', '')}", side="system")
+
+    # --- Messaging ---------------------------------------------------------
+
+    def send_message(self) -> None:
+        text = self.entry_msg.get().strip()
+        if not text:
             return
-
-        if self.client.send_message(msg):
-            self._ui(self._append_text, msg, "own")
-            self.entry_msg.delete(0, tk.END)
+        if self.client.send_chat(text):
+            self._append_bubble(text, side="own", sender=self.username)
+            self.entry_msg.delete(0, "end")
         else:
-            messagebox.showerror("Errore", "Invio fallito. Connessione persa.")
+            widgets.Toast(self.root, "Invio fallito", "Connessione persa.", kind="error")
 
-    def display_message(self, message):
-        """Callback per i messaggi in arrivo (anche da altri thread).
-
-        Si usa sempre il tag "other": distinguere i messaggi di sistema dal
-        contenuto (es. testo che inizia con "---") sarebbe fragile, perche'
-        un utente potrebbe digitarlo di proposito.
-        """
-        self._ui(self._append_text, message, "other")
-
-    def _append_text(self, message, tag):
-        self.chat_area.config(state='normal')
-        self.chat_area.insert(tk.END, message + "\n", tag)
-        self.chat_area.see(tk.END)
-        self.chat_area.config(state='disabled')
-
-    # ------------------------------------------------------------------
-    def esci_dall_account(self):
-        """Esce dall'account: disconnette dal server e riporta alla schermata di accesso."""
+    def esci_dall_account(self) -> None:
         self.logout_richiesto = True
         self.on_closing()
 
-    def on_closing(self):
+    def on_closing(self) -> None:
         self.client.disconnect()
         self.root.destroy()
+
+    def run(self) -> bool:
+        self.root.mainloop()
+        return self.logout_richiesto
