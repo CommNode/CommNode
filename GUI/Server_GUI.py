@@ -37,6 +37,7 @@ class Server_GUI:
         self.root.protocol("WM_DELETE_WINDOW", self.chiudi_finestra)
         self._center_window()
 
+        self._dispatcher = widgets.UIDispatcher(self.root)
         self._build_ui()
         self.carica_utenti()
         self.carica_log()
@@ -307,11 +308,8 @@ class Server_GUI:
 
     # --- Server control ----------------------------------------------------
 
-    def _ui(self, func, *args) -> None:
-        try:
-            self.root.after(0, func, *args)
-        except Exception:
-            pass
+    def _ui(self, func, *args, **kwargs) -> None:
+        self._dispatcher.post(func, *args, **kwargs)
 
     def _log_server(self, testo: str) -> None:
         self._ui(self._append_evento, testo)
@@ -365,7 +363,8 @@ class Server_GUI:
             self.server_in_esecuzione = True
             p = theme.get_palette()
             self.badge_server.set("Server attivo", p["success"])
-            self.btn_toggle_server.configure(text="Arresta Server", variant="danger")
+            self.btn_toggle_server.configure(text="Arresta Server")
+            self.btn_toggle_server.set_variant("danger")
             self.lbl_server_info.configure(text=f"In ascolto su TCP {server.port}")
         else:
             if self.server:
@@ -373,7 +372,8 @@ class Server_GUI:
                 self.server = None
             self.server_in_esecuzione = False
             self.badge_server.set("Server fermo", theme.get_palette()["danger"])
-            self.btn_toggle_server.configure(text="Avvia Server", variant="success")
+            self.btn_toggle_server.configure(text="Avvia Server")
+            self.btn_toggle_server.set_variant("success")
             self.lbl_server_info.configure(text="Il server non è in ascolto")
             self._aggiorna_client()
 
@@ -389,6 +389,7 @@ class Server_GUI:
         self.chiudi_finestra()
 
     def chiudi_finestra(self) -> None:
+        self._dispatcher.stop()
         if self.server:
             self.server.on_log = None
             self.server.on_client_update = None

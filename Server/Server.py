@@ -47,6 +47,8 @@ class Server:
         identity: Optional[session_mod.ServerIdentity] = None,
         session_manager: Optional[session_mod.SessionManager] = None,
         rate_limit_seconds: float = config.RATE_LIMIT_SECONDS,
+        on_log: Optional[DiscoveryHandler] = None,
+        on_client_update: Optional[ClientUpdateHandler] = None,
     ) -> None:
         self.ip = ip
         self.port = port
@@ -67,8 +69,8 @@ class Server:
         self._stop_event = threading.Event()
         self._closed = True
 
-        self.on_log: Optional[DiscoveryHandler] = None
-        self.on_client_update: Optional[ClientUpdateHandler] = None
+        self.on_log: Optional[DiscoveryHandler] = on_log
+        self.on_client_update: Optional[ClientUpdateHandler] = on_client_update
 
     # --- Callbacks ---------------------------------------------------------
 

@@ -38,6 +38,7 @@ class Client_GUI:
             on_fingerprint=self._confirm_fingerprint,
             on_status=self._on_status,
         )
+        self._dispatcher = widgets.UIDispatcher(self.root)
         self._theme_btn: Optional[widgets.ActionButton] = None
         self._build_ui()
         self._set_connected(False)
@@ -169,11 +170,8 @@ class Client_GUI:
 
     # --- Thread-safe UI helpers -------------------------------------------
 
-    def _ui(self, func, *args) -> None:
-        try:
-            self.root.after(0, func, *args)
-        except (RuntimeError, Exception):
-            pass
+    def _ui(self, func, *args, **kwargs) -> None:
+        self._dispatcher.post(func, *args, **kwargs)
 
     def _append_bubble(
         self, text: str, side: str = "other", sender: str = "", timestamp: Optional[int] = None
@@ -309,6 +307,7 @@ class Client_GUI:
         self.on_closing()
 
     def on_closing(self) -> None:
+        self._dispatcher.stop()
         self.client.disconnect()
         self.root.destroy()
 

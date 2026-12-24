@@ -1,5 +1,7 @@
 """Smoke tests for the CustomTkinter design system and reusable widgets."""
 
+import threading
+import time
 import unittest
 
 import customtkinter as ctk
@@ -59,6 +61,25 @@ class TestDesignSystem(unittest.TestCase):
                 bubble.pack()
             root.update_idletasks()
         finally:
+            root.destroy()
+
+    def test_ui_dispatcher_from_worker_thread(self):
+        root = ctk.CTk()
+        dispatcher = widgets.UIDispatcher(root, interval_ms=10)
+        received = []
+        try:
+            worker = threading.Thread(
+                target=lambda: dispatcher.post(lambda value: received.append(value), "dal thread")
+            )
+            worker.start()
+            worker.join()
+            deadline = time.time() + 2
+            while not received and time.time() < deadline:
+                root.update()
+                time.sleep(0.01)
+            self.assertEqual(received, ["dal thread"])
+        finally:
+            dispatcher.stop()
             root.destroy()
 
 

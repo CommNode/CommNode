@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import datetime as _dt
+import logging
+import queue
 from typing import Callable, Optional
 
 import customtkinter as ctk
 
 from Core import crypto
 from GUI.Components import theme
+
+logger = logging.getLogger(__name__)
 
 
 class AppCard(ctk.CTkFrame):
@@ -55,6 +59,18 @@ class ActionButton(ctk.CTkButton):
         if variant == "secondary":
             kwargs.setdefault("border_color", palette["border"])
         super().__init__(master, text=text, height=height, **kwargs)
+
+    def set_variant(self, variant: str) -> None:
+        """Switch the button's semantic style after construction."""
+        palette = theme.get_palette()
+        fg_key, hover_key, text_key = self.VARIANTS.get(variant, self.VARIANTS["primary"])
+        self.configure(
+            fg_color=palette[fg_key],
+            hover_color=palette[hover_key],
+            text_color=palette[text_key],
+            border_width=1 if variant == "secondary" else 0,
+            border_color=palette["border"] if variant == "secondary" else palette[fg_key],
+        )
 
 
 class LabeledEntry(ctk.CTkFrame):
@@ -321,6 +337,46 @@ class Toast(ctk.CTkToplevel):
         screen_w, screen_h = self.winfo_screenwidth(), self.winfo_screenheight()
         self.geometry(f"{w}x{h}+{screen_w - w - 24}+{screen_h - h - 24}")
         self.after(duration_ms, self.destroy)
+
+
+class UIDispatcher:
+    """Thread-safe dispatch of background-thread callbacks onto the Tk main thread.
+
+    Calling ``widget.after()`` directly from a socket worker thread is not safe
+    in Tkinter and can corrupt event processing. Workers enqueue callables here;
+    a polling ``after`` timer registered on the main thread drains the queue.
+    """
+
+    def __init__(self, root, interval_ms: int = 40) -> None:
+        self._root = root
+        self._interval_ms = interval_ms
+        self._queue: "queue.Queue[tuple]" = queue.Queue()
+        self._running = True
+        self._poll()
+
+    def post(self, func: Callable, *args, **kwargs) -> None:
+        if self._running:
+            self._queue.put((func, args, kwargs))
+
+    def _poll(self) -> None:
+        if not self._running:
+            return
+        while True:
+            try:
+                func, args, kwargs = self._queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                func(*args, **kwargs)
+            except Exception as exc:
+                logger.warning("Errore nella callback UI: %s", exc)
+        try:
+            self._root.after(self._interval_ms, self._poll)
+        except Exception:
+            self._running = False
+
+    def stop(self) -> None:
+        self._running = False
 
 
 # Backward-compatible helper (kept for older widgets importing style.py).
