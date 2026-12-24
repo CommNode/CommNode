@@ -1,162 +1,268 @@
-import logging
-import socket
-import threading
-from typing import Callable, Optional
-from Client import Get_IP_Address
+"""Encrypted JSON client for CommNode 1.0.0.
 
-TCP_PORT = 5000
-DISCOVERY_PORT = 5001
+The client performs LAN discovery over JSON UDP datagrams, verifies the
+server's Ed25519 identity fingerprint (TOFU / pinned), establishes an
+ephemeral X25519 + AES-256-GCM channel and authenticates with the signed
+session token obtained at login.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import socket
+import struct
+import threading
+from typing import Any, Callable, Dict, Optional, Tuple
+
+from Client import Get_IP_Address
+from Core import config, crypto, protocol, session as session_mod
+
 logger = logging.getLogger(__name__)
 
+StatusHandler = Callable[[str], None]
+MessageHandler = Callable[[Dict[str, Any]], None]
+DisconnectHandler = Callable[[str], None]
+FingerprintHandler = Callable[[str, str], bool]
+
+
+class FingerprintError(Exception):
+    """Raised when the server identity cannot be trusted."""
+
+
+class AuthenticationError(Exception):
+    """Raised when the server rejects the session token or channel proof."""
+
+
 class Client:
-    def __init__(self) -> None:
-        self.port = TCP_PORT
+    def __init__(
+        self,
+        username: str = "",
+        token: str = "",
+        port: int = config.TCP_PORT,
+        discovery_port: int = config.DISCOVERY_PORT,
+        expected_fingerprint: Optional[str] = None,
+        on_fingerprint: Optional[FingerprintHandler] = None,
+        on_message: Optional[MessageHandler] = None,
+        on_disconnect: Optional[DisconnectHandler] = None,
+        on_status: Optional[StatusHandler] = None,
+    ) -> None:
+        self.username = username
+        self.token = token
+        self.port = port
+        self.discovery_port = discovery_port
+        self.expected_fingerprint = expected_fingerprint
+        self.on_fingerprint = on_fingerprint
+        self.on_message = on_message
+        self.on_disconnect = on_disconnect
+        self.on_status = on_status
+
         self.ip_address: Optional[str] = None
+        self.server_fingerprint: Optional[str] = None
+        self.discovered_fingerprint: Optional[str] = None
         self.client: Optional[socket.socket] = None
+        self.channel: Optional[protocol.JSONChannel] = None
         self.connected = False
-        self.on_disconnect: Optional[callable] = None  # chiamata se il server chiude la connessione
+        self._disconnect_notified = False
+        self._listen_thread: Optional[threading.Thread] = None
 
-    # ------------------------------------------------------------------
-    def _cerca_server(self) -> Optional[str]:
-        """Discovery UDP: ritorna l'IP del server oppure None.
-        
-        Returns:
-            Indirizzo IP del server rilevato, o None se non trovato.
-        """
-        targets = [("255.255.255.255", DISCOVERY_PORT), ("127.0.0.1", DISCOVERY_PORT)]
+    # --- Callbacks ---------------------------------------------------------
 
+    def _status(self, text: str) -> None:
+        if self.on_status:
+            try:
+                self.on_status(text)
+            except Exception:
+                pass
+
+    # --- Discovery ---------------------------------------------------------
+
+    def _cerca_server(self) -> Optional[Tuple[str, str]]:
+        """Discover a server on the LAN via JSON UDP; return (ip, fingerprint)."""
+        targets = [("127.0.0.1", self.discovery_port), ("255.255.255.255", self.discovery_port)]
         ip = Get_IP_Address.get_local_ip()
         if ip and ip.count(".") == 3:
-            targets.append((ip.rsplit(".", 1)[0] + ".255", DISCOVERY_PORT))  # broadcast /24
+            targets.append((ip.rsplit(".", 1)[0] + ".255", self.discovery_port))
 
-        udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        udp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        udp_sock.settimeout(1.0)
-
-        try:
+        probe = protocol.encode_json(protocol.make_message("discover"))
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            sock.settimeout(0.8)
             for _ in range(3):
                 for target in targets:
                     try:
-                        udp_sock.sendto(b"COMMNODE_DISCOVER", target)
+                        sock.sendto(probe, target)
                     except OSError:
                         continue
                 try:
-                    data, addr = udp_sock.recvfrom(1024)
+                    data, addr = sock.recvfrom(4096)
                 except socket.timeout:
                     continue
-                if data == b"COMMNODE_HERE":
-                    return addr[0]
-        finally:
-            udp_sock.close()
+                except OSError:
+                    break
+                try:
+                    if len(data) < 4:
+                        continue
+                    length = struct.unpack(">I", data[:4])[0]
+                    reply = protocol.decode_json(data[4:4 + length])
+                    if reply["type"] != "discover_reply":
+                        continue
+                    fp = reply["data"]["fingerprint"]
+                    if isinstance(fp, str) and fp.startswith("SHA256:"):
+                        return addr[0], fp
+                except (protocol.ProtocolError, struct.error):
+                    continue
         return None
 
+    # --- Trust verification ------------------------------------------------
+
+    def _verify_fingerprint(self, identity_pub: bytes, learned_fp: str) -> None:
+        pinned = self.expected_fingerprint or os.getenv("COMMNODE_SERVER_FINGERPRINT")
+        if pinned:
+            if not crypto.verify_fingerprint(identity_pub, pinned):
+                raise FingerprintError(
+                    "L'impronta del server non corrisponde a quella verificata "
+                    "(possibile attacco man-in-the-middle)."
+                )
+            return
+        if self.on_fingerprint is not None:
+            if not self.on_fingerprint(crypto.fingerprint(identity_pub), crypto.short_fingerprint(identity_pub)):
+                raise FingerprintError("Identità del server non confermata dall'utente.")
+            return
+        raise FingerprintError(
+            f"Identità del server non verificata: {crypto.short_fingerprint(identity_pub)}. "
+            "Conferma l'impronta o imposta COMMNODE_SERVER_FINGERPRINT."
+        )
+
+    # --- Handshake ---------------------------------------------------------
+
+    def _handshake(self, sock: socket.socket) -> None:
+        channel = protocol.JSONChannel(sock)
+        self._status("Verifica identità del server...")
+        hello = channel.recv()
+        if hello["type"] != "hello" or hello["data"].get("version") != config.PROTOCOL_VERSION:
+            raise protocol.ProtocolError("Handshake iniziale non valido", "bad_handshake")
+
+        hd = hello["data"]
+        identity_pub = crypto.b64decode(hd["identity_key"])
+        server_ephem = crypto.b64decode(hd["ephemeral_key"])
+        server_nonce = crypto.b64decode(hd["nonce"])
+        signature = crypto.b64decode(hd["signature"])
+        if len(identity_pub) != 32 or len(server_ephem) != 32 or len(server_nonce) != 16:
+            raise protocol.ProtocolError("Parametri handshake non validi", "bad_handshake")
+        if not crypto.verify_signature(
+            crypto.load_ed25519_public(identity_pub), signature, server_ephem + server_nonce
+        ):
+            raise FingerprintError("Firma del server non valida: connessione interrotta.")
+
+        learned_fp = crypto.fingerprint(identity_pub)
+        if learned_fp != hd.get("fingerprint"):
+            raise FingerprintError("Impronta dichiarata non coerente con la chiave del server.")
+        self._verify_fingerprint(identity_pub, learned_fp)
+        self.server_fingerprint = learned_fp
+
+        client_priv, client_ephem = crypto.generate_x25519_keypair()
+        client_nonce = crypto.secure_random(16)
+        channel.send(protocol.make_message(
+            "client_hello",
+            version=config.PROTOCOL_VERSION,
+            ephemeral_key=crypto.b64encode(client_ephem),
+            nonce=crypto.b64encode(client_nonce),
+        ))
+        transcript = session_mod.build_transcript(
+            server_nonce, client_nonce, server_ephem, client_ephem, identity_pub
+        )
+        send_cipher, recv_cipher = crypto.derive_channel_ciphers(
+            client_priv, server_ephem, transcript, is_server=False
+        )
+        aad = transcript + b"|" + learned_fp.encode("ascii")
+        channel.upgrade(send_cipher, recv_cipher, aad)
+
+        self._status("Autenticazione della sessione...")
+        proof = session_mod.SessionManager.channel_proof(self.token, transcript)
+        channel.send(protocol.make_message(
+            "auth", username=self.username, token=self.token, proof=proof
+        ))
+        answer = channel.recv()
+        if answer["type"] == "error":
+            raise AuthenticationError(answer["data"]["message"])
+        if answer["type"] != "auth_ok":
+            raise AuthenticationError("Risposta di autenticazione inattesa dal server")
+        self.channel = channel
+
+    # --- Connection lifecycle ----------------------------------------------
+
     def trova_e_connetti(self, ip_manuale: Optional[str] = None) -> Optional[str]:
-        """Trova il server (o usa l'IP manuale) e si connette. Ritorna l'IP.
-        
-        Args:
-            ip_manuale: Indirizzo IP del server da utilizzare in modo esplicito.
-                        Se None, viene effettuata la scoperta automatica nella LAN.
-        
-        Returns:
-            Indirizzo IP del server a cui ci si è connesso, o None in caso di errore.
-        """
-        server_ip = ip_manuale or self._cerca_server()
-
-        if not server_ip:
+        """Discover (or use manual IP), verify identity and open the encrypted channel."""
+        self._status("Ricerca del server...")
+        discovered = self._cerca_server()
+        if discovered:
+            self.discovered_fingerprint = discovered[1]
+        if ip_manuale:
+            server_ip = ip_manuale.strip()
+        elif discovered:
+            server_ip = discovered[0]
+        else:
+            self._status("Server non trovato")
             return None
 
+        self._status(f"Connessione a {server_ip}:{self.port}...")
+        sock = socket.create_connection((server_ip, self.port), timeout=5)
         try:
-            sock = socket.create_connection((server_ip, self.port), timeout=5)
-        except OSError as e:
-            logger.error("Connessione a %s:%s fallita: %s", server_ip, self.port, e)
-            return None
+            self._handshake(sock)
+        except Exception:
+            try:
+                sock.close()
+            except OSError:
+                pass
+            raise
 
-        # Impostiamo un timeout ragionevole (2s) per permettere al thread di checkout
-        # lo stato self.connected e prevenire blocchi indefiniti in caso di disconnessione
-        sock.settimeout(2.0)
         self.client = sock
         self.ip_address = server_ip
         self.connected = True
+        self._disconnect_notified = False
+        self._status("Connesso")
+        self._listen_thread = threading.Thread(
+            target=self._listen_server, args=(self.channel,), daemon=True
+        )
+        self._listen_thread.start()
         return server_ip
 
-    # ------------------------------------------------------------------
-    def reception_message(self, callback_msg):
-        threading.Thread(
-            target=self._listen_server, args=(self.client, callback_msg), daemon=True
-        ).start()
-
-    def _listen_server(self, sock, callback_msg) -> None:
-        """Ascolta i messaggi in arrivo dal server in un thread separato.
-        
-        Args:
-            sock: Socket connesso al server.
-            callback_msg: Callback da chiamare quando arriva un messaggio.
-        """
-        buffer = ""
-        MAX_BUFFER = 65536  # Limite 64KB per prevenire memory exhaustion
+    def _listen_server(self, channel: protocol.JSONChannel) -> None:
         try:
             while self.connected:
-                try:
-                    data = sock.recv(4096)
-                except socket.timeout:
-                    # Timeout: controllo lo stato di connessione e riprovo
-                    if not self.connected:
-                        break
-                    continue
-                if not data:
-                    break
-
-                buffer += data.decode(errors="replace")
-                # Protezione: se il buffer supera la dimensione massima, lo svuotiamo
-                if len(buffer) > MAX_BUFFER:
-                    buffer = ""  # Reset per evitare memory exhaustion
-
-                while "\n" in buffer:
-                    line, buffer = buffer.split("\n", 1)
-                    if line.strip():
-                        callback_msg(line)
-        except OSError:
+                envelope = channel.recv()
+                if self.on_message:
+                    try:
+                        self.on_message(envelope)
+                    except Exception as exc:
+                        logger.warning("Errore nella callback del messaggio: %s", exc)
+        except protocol.ProtocolError as exc:
+            if self.connected:
+                logger.info("Connessione terminata: %s", exc)
+        except (OSError, crypto.CryptoError):
             pass
         finally:
-            if self.connected:  # chiusura non voluta
-                self.connected = False
-                callback_msg("Connessione chiusa dal server!")
-                if self.on_disconnect:
-                    self.on_disconnect()
+            self.disconnect("Connessione chiusa dal server")
 
-    def send_message(self, message_to_send: str) -> bool:
-        """Invia un messaggio al server.
-        
-        Args:
-            message_to_send: Messaggio da inviare (viene aggiunto newline automaticamente).
-        
-        Returns:
-            True se il messaggio è stato inviato con successo, False altrimenti.
-        """
-        sock = self.client
-        if not self.connected or sock is None:
-            logger.warning("Tentativo di invio messaggio mentre non connesso")
+    def send_chat(self, text: str) -> bool:
+        if not self.connected or self.channel is None:
+            logger.warning("Tentativo di invio senza connessione attiva")
             return False
-
-        if not message_to_send.strip():
-            logger.warning("Messaggio vuoto tentativo di invio")
-            return False
-
         try:
-            sock.sendall(message_to_send.strip().encode() + b"\n")
+            self.channel.send(
+                protocol.make_message("chat", sender=self.username, text=text)
+            )
             return True
-        except OSError as e:
-            logger.error("Errore invio messaggio: %s", e)
+        except (OSError, protocol.ProtocolError, crypto.CryptoError) as exc:
+            logger.error("Invio messaggio fallito: %s", exc)
             return False
 
-    def disconnect(self) -> None:
-        """Chiude la connessione con il server in modo sicuro.
-        
-        Imposta self.connected su False, chiude lo socket e chiama la callback
-        on_disconnect se registrata.
-        """
+    def disconnect(self, reason: str = "Disconnesso") -> None:
+        was_connected = self.connected
         self.connected = False
         old_sock, self.client = self.client, None
+        self.channel = None
         if old_sock is not None:
             try:
                 old_sock.shutdown(socket.SHUT_RDWR)
@@ -166,4 +272,11 @@ class Client:
                 old_sock.close()
             except OSError:
                 pass
-            logger.info("Connessione con il server chiusa")
+        self._status("Non connesso")
+        if was_connected and not self._disconnect_notified:
+            self._disconnect_notified = True
+            if self.on_disconnect:
+                try:
+                    self.on_disconnect(reason)
+                except Exception:
+                    pass

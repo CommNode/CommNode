@@ -226,6 +226,10 @@ class Server:
         utente = db.verifica_token_sessione(token)
         if utente is None or str(utente["username"]).lower() != str(username).lower():
             raise protocol.ProtocolError("Sessione non valida o scaduta", "auth_failed")
+        with self.lock:
+            for existing in self.client_connected.values():
+                if existing.session_id == utente["jti"]:
+                    raise protocol.ProtocolError("Sessione già attiva su un'altra connessione", "auth_failed")
         return transcript, utente
 
     # --- Per-client loop ---------------------------------------------------
@@ -335,6 +339,10 @@ class Server:
 
         with self.lock:
             for client in self.client_connected.values():
+                try:
+                    client.sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
                 try:
                     client.sock.close()
                 except OSError:

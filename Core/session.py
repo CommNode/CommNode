@@ -121,10 +121,19 @@ class SessionManager:
         if payload and isinstance(payload.get("jti"), str):
             self._revoked.add(payload["jti"])
 
-    def channel_proof(self, token: str, transcript: bytes) -> str:
-        """Bind a session token to one specific encrypted handshake."""
-        key = crypto.derive_hmac_key(self._key, b"channel-binding")
-        return crypto.hmac_sign(key, token.encode("ascii") + b"|" + transcript)
+    @staticmethod
+    def channel_proof(token: str, transcript: bytes) -> str:
+        """Bind a session token to one encrypted handshake (computable by both peers).
+
+        HMAC-SHA256 uses the token itself as the key and the canonical handshake
+        transcript as the message, so a token cannot be transplanted onto a
+        different ECDH channel without breaking the proof.
+        """
+        if not isinstance(token, str) or not token:
+            return ""
+        return crypto.hmac_sign(
+            token.encode("ascii"), b"CommNode-channel-binding|" + transcript
+        )
 
 
 def build_transcript(
