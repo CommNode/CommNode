@@ -1,43 +1,79 @@
+"""Encrypted multi-threaded TCP chat server for CommNode 1.0.0.
+
+All application data is exchanged as JSON envelopes inside AES-256-GCM frames.
+Connections are established with:
+  1. Ed25519-signed server hello (identity + ephemeral X25519 public key),
+  2. client hello (ephemeral X25519 public key),
+  3. HKDF-SHA256 key derivation bound to the full handshake transcript,
+  4. encrypted JSON ``auth`` with a signed session token and HMAC channel proof.
+
+The client verifies the server identity fingerprint before sending its hello.
+"""
+
+from __future__ import annotations
+
 import socket
+import struct
 import threading
-import os
 import time
-from typing import Dict, List, Tuple, Optional
+from dataclasses import dataclass
+from typing import Callable, Dict, List, Optional, Tuple
 
-# Porta e porta discovery configurabili tramite variabili d'ambiente
-# Sovrascrivono i valori predefiniti se impostati
-TCP_PORT = int(os.getenv("COMMNODE_TCP_PORT", "5000"))
-DISCOVERY_PORT = int(os.getenv("COMMNODE_DISCOVERY_PORT", "5001"))
+from Core import config, crypto, protocol, session as session_mod
+from DB import connection as db
 
-# Rate limiting: limita la frequenza dei messaggi per client
-# Impedisce attacchi di flood registrando l'ultimo invio per ciascun client
-client_last_message: Dict[socket.socket, float] = {}
-RATE_LIMIT_SECONDS = float(os.getenv("COMMNODE_RATE_LIMIT", "1.0"))  # Secondi tra un messaggio e l'altro
+DiscoveryHandler = Callable[[str], None]
+ClientUpdateHandler = Callable[[], None]
+
+
+@dataclass
+class ClientSession:
+    sock: socket.socket
+    addr: Tuple[str, int]
+    username: str
+    role: str
+    session_id: str
+    channel: protocol.JSONChannel
 
 
 class Server:
-    """Server TCP di chat con risposta automatica alla discovery UDP."""
+    """Threaded TCP server with JSON discovery and authenticated encrypted chat."""
 
     def __init__(
-        self, ip: str = "0.0.0.0", port: int = TCP_PORT, discovery_port: int = DISCOVERY_PORT
+        self,
+        ip: str = config.SERVER_BIND_IP,
+        port: int = config.TCP_PORT,
+        discovery_port: int = config.DISCOVERY_PORT,
+        identity: Optional[session_mod.ServerIdentity] = None,
+        session_manager: Optional[session_mod.SessionManager] = None,
+        rate_limit_seconds: float = config.RATE_LIMIT_SECONDS,
+        on_log: Optional[DiscoveryHandler] = None,
+        on_client_update: Optional[ClientUpdateHandler] = None,
     ) -> None:
         self.ip = ip
         self.port = port
         self.discovery_port = discovery_port
+        self.rate_limit_seconds = rate_limit_seconds
+
+        self.identity = identity or session_mod.ServerIdentity.load_or_create()
+        self.session_manager = session_manager or session_mod.SessionManager(self.identity)
+        db.set_session_manager(self.session_manager)
 
         self.server: Optional[socket.socket] = None
         self.udp_sock: Optional[socket.socket] = None
         self.udp_thread: Optional[threading.Thread] = None
 
-        self.client_connected: Dict[socket.socket, Tuple[str, int]] = {}
+        self.client_connected: Dict[socket.socket, ClientSession] = {}
+        self.client_last_message: Dict[socket.socket, float] = {}
         self.lock = threading.Lock()
-        self._stop_event = threading.Event()  # Event per sincronizzazione thread-safe
+        self._stop_event = threading.Event()
         self._closed = True
 
-        self.on_log: Optional[callable] = None
-        self.on_client_update: Optional[callable] = None
+        self.on_log: Optional[DiscoveryHandler] = on_log
+        self.on_client_update: Optional[ClientUpdateHandler] = on_client_update
 
-    # ------------------------------------------------------------------
+    # --- Callbacks ---------------------------------------------------------
+
     def _log(self, text: str) -> None:
         if self.on_log:
             try:
@@ -56,40 +92,41 @@ class Server:
         with self.lock:
             return len(self.client_connected)
 
-    # ------------------------------------------------------------------
-    def initialize_server(self) -> None:
-        """Apre le porte TCP e UDP. Solleva OSError se una porta e' occupata.
-        
-        Resetta l'evento di stop all'avvio per garantire uno stato pulito.
-        """
-        self._stop_event.clear()  # Reset event: server non e' stato fermato
-        self._closed = False
+    def clients_info(self) -> List[Dict[str, str]]:
+        with self.lock:
+            return [
+                {"username": s.username, "role": s.role, "ip": s.addr[0], "port": str(s.addr[1])}
+                for s in self.client_connected.values()
+            ]
 
+    # --- Startup / shutdown ------------------------------------------------
+
+    def initialize_server(self) -> None:
+        """Open TCP and UDP sockets; raises OSError if a port is in use."""
+        self._stop_event.clear()
+        self._closed = False
         try:
             self.server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             self.server.bind((self.ip, self.port))
             self.server.listen()
             self.server.settimeout(1.0)
-
+            self.port = self.server.getsockname()[1]
             self.avvia_ricerca_udp()
         except OSError:
             self.close_server()
             raise
-
-        self._log(f"Server in ascolto su TCP {self.port} e UDP {self.discovery_port}")
+        self._log(
+            f"Server in ascolto su TCP {self.port} / UDP {self.discovery_port} "
+            f"(fingerprint {self.identity.short_fingerprint})"
+        )
 
     def avvia_ricerca_udp(self) -> None:
-        """Risponde ai client che cercano il server nella LAN.
-        
-        Avvia un thread in background che ascolta i pacchetti Discovery UDP
-        e risponde con l'indirizzo del server.
-        """
+        """Answer LAN discovery probes with a JSON reply containing our fingerprint."""
         self.udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.udp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.udp_sock.bind(("", self.discovery_port))  # errore subito visibile
+        self.udp_sock.bind(("", self.discovery_port))
         self.udp_sock.settimeout(1.0)
-
         sock = self.udp_sock
 
         def listener() -> None:
@@ -100,22 +137,27 @@ class Server:
                     continue
                 except OSError:
                     break
-                if data == b"COMMNODE_DISCOVER":
-                    try:
-                        sock.sendto(b"COMMNODE_HERE", addr)
-                    except OSError:
-                        pass
+                is_discover = data == config.DISCOVER_MAGIC or (
+                    len(data) >= 4 and b'"discover"' in data[:128]
+                )
+                if not is_discover:
+                    continue
+                reply = protocol.make_message(
+                    "discover_reply",
+                    tcp_port=self.port,
+                    fingerprint=self.identity.fingerprint,
+                )
+                try:
+                    raw = protocol.encode_json(reply)
+                    sock.sendto(struct.pack(">I", len(raw)) + raw, addr)
+                except (OSError, protocol.ProtocolError):
+                    pass
 
         self.udp_thread = threading.Thread(target=listener, daemon=True)
         self.udp_thread.start()
 
-    # ------------------------------------------------------------------
     def client_connection(self) -> None:
-        """Loop di accept: da eseguire in un thread separato.
-        
-        Accetta nuove connessioni client in modo bloccante fino a quando
-        l'evento di stop non viene impostato (via close_server()).
-        """
+        """Accept loop to be run in a dedicated background thread."""
         try:
             while not self._stop_event.is_set():
                 try:
@@ -123,118 +165,192 @@ class Server:
                 except socket.timeout:
                     continue
                 except OSError:
-                    break  # socket chiuso
-
-                with self.lock:
-                    self.client_connected[conn] = addr
-
-                self._log(f"Nuova connessione da {addr[0]}:{addr[1]}")
-                self._client_update()
-
+                    break
                 threading.Thread(
                     target=self.manage_client, args=(conn, addr), daemon=True
                 ).start()
-        except Exception as e:
+        except Exception as exc:
             if not self._stop_event.is_set():
-                self._log(f"Errore inatteso nel server: {e}")
+                self._log(f"Errore inatteso nel server: {exc}")
         finally:
-            # Chiudi il server solo se non e' stato richiesto uno stop esplicito
-            # (evita conflitti con toggle_server che gestisce la chiusura)
             if not self._stop_event.is_set():
                 self.close_server()
 
-    def manage_client(self, conn, addr) -> None:
-        """Gestisce la comunicazione con un client connesso.
-        
-        Args:
-            conn: Socket del client connesso.
-            addr: Tuple (ip, porta) del client.
-        """
-        buffer = b""
+    # --- Handshake ---------------------------------------------------------
+
+    def _handshake(self, channel: protocol.JSONChannel) -> Tuple[bytes, dict]:
+        """Perform signed ECDH handshake and encrypted token authentication."""
+        server_priv, server_ephem = crypto.generate_x25519_keypair()
+        server_nonce = crypto.secure_random(16)
+        signature = self.identity.sign(server_ephem + server_nonce)
+
+        channel.send(protocol.make_message(
+            "hello",
+            version=config.PROTOCOL_VERSION,
+            ephemeral_key=crypto.b64encode(server_ephem),
+            identity_key=crypto.b64encode(self.identity.public_raw),
+            signature=crypto.b64encode(signature),
+            nonce=crypto.b64encode(server_nonce),
+            fingerprint=self.identity.fingerprint,
+        ))
+
+        hello = channel.recv()
+        if hello["type"] != "client_hello":
+            raise protocol.ProtocolError("Handshake atteso: client_hello", "bad_handshake")
+        data = hello["data"]
+        if data.get("version") != config.PROTOCOL_VERSION:
+            raise protocol.ProtocolError("Versione client non supportata", "bad_version")
+        client_ephem = crypto.b64decode(data["ephemeral_key"])
+        client_nonce = crypto.b64decode(data["nonce"])
+        if len(client_ephem) != 32 or len(client_nonce) != 16:
+            raise protocol.ProtocolError("Parametri ECDH non validi", "bad_handshake")
+
+        transcript = session_mod.build_transcript(
+            server_nonce, client_nonce, server_ephem, client_ephem, self.identity.public_raw
+        )
+        aad = transcript + b"|" + self.identity.fingerprint.encode("ascii")
+        send_cipher, recv_cipher = crypto.derive_channel_ciphers(
+            server_priv, client_ephem, transcript, is_server=True
+        )
+        channel.upgrade(send_cipher, recv_cipher, aad)
+
+        auth = channel.recv()
+        if auth["type"] != "auth":
+            raise protocol.ProtocolError("Autenticazione richiesta", "bad_handshake")
+        auth_data = auth["data"]
+        username = auth_data.get("username", "")
+        token = auth_data.get("token", "")
+        proof = auth_data.get("proof", "")
+        expected = self.session_manager.channel_proof(token, transcript)
+        if not crypto.constant_time_equal(proof, expected):
+            raise protocol.ProtocolError("Prova di canale non valida", "auth_failed")
+
+        utente = db.verifica_token_sessione(token)
+        if utente is None or str(utente["username"]).lower() != str(username).lower():
+            raise protocol.ProtocolError("Sessione non valida o scaduta", "auth_failed")
+        with self.lock:
+            for existing in self.client_connected.values():
+                if existing.session_id == utente["jti"]:
+                    raise protocol.ProtocolError("Sessione già attiva su un'altra connessione", "auth_failed")
+        return transcript, utente
+
+    # --- Per-client loop ---------------------------------------------------
+
+    def manage_client(self, conn: socket.socket, addr: Tuple[str, int]) -> None:
+        channel = protocol.JSONChannel(conn)
+        client_session: Optional[ClientSession] = None
         try:
-            conn.sendall("Welcome to CommNode!\n".encode())
+            _, utente = self._handshake(channel)
+            client_session = ClientSession(
+                sock=conn, addr=addr, username=str(utente["username"]),
+                role=str(utente["ruolo"]), session_id=str(utente.get("jti", "")),
+                channel=channel,
+            )
+            with self.lock:
+                self.client_connected[conn] = client_session
+                self.client_last_message[conn] = 0.0
+                n_clienti = len(self.client_connected)
+
+            channel.send(protocol.make_message(
+                "auth_ok", username=client_session.username, role=client_session.role,
+                clients_count=n_clienti,
+            ))
+            self._log(f"Client autenticato: {client_session.username} ({addr[0]}:{addr[1]})")
+            self.broadcast(
+                protocol.make_message(
+                    "presence", event="join", username=client_session.username, count=n_clienti
+                ),
+                sender=conn,
+            )
+            self._client_update()
 
             while not self._stop_event.is_set():
-                data = conn.recv(4096)
-                if not data:
-                    break
-                
-                # Rate limiting: controlla che siano passati abbastanza secondi
-                # dall'ultimo messaggio inviato da questo client
-                current_time = time.time()
-                last_send = client_last_message.get(conn, 0)
-                if current_time - last_send < RATE_LIMIT_SECONDS:
-                    # Messaggio troppo ravvicinato, scartalo ma continua il loop
-                    continue
-                
-                buffer += data
-                while b"\n" in buffer:
-                    line, buffer = buffer.split(b"\n", 1)
-                    message = line.decode(errors="replace").strip()
-                    if message:
-                        # Aggiorna l'ultimo tempo di invio per questo client
-                        client_last_message[conn] = time.time()
-                        self.broadcast(f"{addr[0]}:{addr[1]} > {message}\n", conn)
-        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
-            self._log(f"Perdita di connessione con il client {addr[0]}:{addr[1]}")
-        except OSError:
-            pass
-        except Exception as e:
-            self._log(f"Errore con il client {addr[0]}:{addr[1]}: {e}")
+                message = channel.recv()
+                now = time.monotonic()
+                last = self.client_last_message.get(conn, 0.0)
+                if now - last < self.rate_limit_seconds:
+                    continue  # flood protection: silently discard
+                self.client_last_message[conn] = now
+
+                if message["type"] == "chat":
+                    outgoing = protocol.make_message(
+                        "chat",
+                        sender=client_session.username,
+                        text=message["data"]["text"],
+                        msg_id=message["id"],
+                    )
+                    self.broadcast(outgoing, sender=conn)
+                elif message["type"] == "ping":
+                    channel.send(protocol.make_message("pong"))
+                else:
+                    raise protocol.ProtocolError("Tipo di messaggio non atteso", "bad_type")
+        except protocol.ProtocolError as exc:
+            if exc.code == "disconnected":
+                self._log(f"Disconnessione client: {addr[0]}:{addr[1]}")
+            else:
+                self._log(f"Client {addr[0]}:{addr[1]} rifiutato: {exc} ({exc.code})")
+                try:
+                    channel.send(protocol.make_message("error", code=exc.code, message=str(exc)))
+                except (OSError, protocol.ProtocolError):
+                    pass
+        except (OSError, crypto.CryptoError, ValueError, KeyError) as exc:
+            self._log(f"Errore con il client {addr[0]}:{addr[1]}: {exc}")
         finally:
             with self.lock:
                 self.client_connected.pop(conn, None)
-
+                self.client_last_message.pop(conn, None)
+            if client_session is not None:
+                self.broadcast(
+                    protocol.make_message(
+                        "presence", event="leave", username=client_session.username,
+                        count=len(self.client_connected),
+                    ),
+                    sender=conn,
+                )
             self._log(f"Disconnessione client: {addr[0]}:{addr[1]}")
             self._client_update()
-
             try:
                 conn.close()
             except OSError:
                 pass
 
-    def broadcast(self, message: str, sender: socket.socket) -> None:
-        """Invia un messaggio a tutti i client connessi eccetto il mittente.
-        
-        Rimuove automaticamente i client con socket chiusi per prevenire
-        la crescita illimitata della lista client_connected.
-        
-        Args:
-            message: Testo del messaggio da diffondere.
-            sender: Socket del client mittente (viene escluso dalla ricezione).
-        """
+    def broadcast(self, message: dict, sender: Optional[socket.socket] = None) -> None:
+        """Send a JSON message to every connected client except ``sender``."""
         with self.lock:
-            recipients = list(self.client_connected.keys())
-
+            recipients = list(self.client_connected.values())
         for client in recipients:
-            if client is sender:
+            if client.sock is sender:
                 continue
             try:
-                client.sendall(message.encode())
-            except OSError:
+                client.channel.send(message)
+            except (OSError, protocol.ProtocolError, crypto.CryptoError):
                 with self.lock:
-                    self.client_connected.pop(client, None)
-                # Rimozione socket morto evita growth illimitata dict e crash successivi
+                    self.client_connected.pop(client.sock, None)
+                    self.client_last_message.pop(client.sock, None)
+                try:
+                    client.sock.close()
+                except OSError:
+                    pass
 
-    # ------------------------------------------------------------------
     def close_server(self) -> None:
-        """Chiude il server e tutti i client connessi in modo sicuro.
-        
-        Imposta l'evento di stop per segnalare a tutti i thread di terminare,
-        chiude gli socket e pulisce le risorse.
-        """
+        """Stop all threads, close sockets and clear client state."""
         if self._closed:
             return
         self._closed = True
-        self._stop_event.set()  # Segnala a tutti i thread di fermarsi
+        self._stop_event.set()
 
         with self.lock:
-            for client in list(self.client_connected.keys()):
+            for client in self.client_connected.values():
                 try:
-                    client.close()
+                    client.sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                try:
+                    client.sock.close()
                 except OSError:
                     pass
             self.client_connected.clear()
+            self.client_last_message.clear()
 
         if self.server:
             try:
@@ -243,7 +359,6 @@ class Server:
                 pass
             self.server = None
 
-        # Attende la fine del thread UDP, cosi' il riavvio trova la porta libera
         if self.udp_thread and self.udp_thread is not threading.current_thread():
             self.udp_thread.join(timeout=2.0)
         if self.udp_sock:
