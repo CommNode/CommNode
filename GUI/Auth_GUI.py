@@ -21,15 +21,37 @@ class AuthApp:
         self.root.geometry("480x640")
         self.root.minsize(440, 600)
         self.root.resizable(False, False)
+        self.root.protocol("WM_DELETE_WINDOW", self._safe_destroy)
         self._center_window()
 
         self.session: Optional[Dict[str, object]] = None
         self._ip_client = get_local_ip()
         self._content: Optional[ctk.CTkFrame] = None
         self._error_label: Optional[ctk.CTkLabel] = None
+        self._closing = False
 
         self._build_shell()
         self.mostra_schermata_iniziale()
+
+    def _cancel_all_after(self) -> None:
+        try:
+            for after_id in self.root.tk.call("after", "info"):
+                try:
+                    self.root.after_cancel(after_id)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def _safe_destroy(self) -> None:
+        if self._closing:
+            return
+        self._closing = True
+        self._cancel_all_after()
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
 
     def _center_window(self) -> None:
         self.root.update_idletasks()
@@ -76,11 +98,13 @@ class AuthApp:
         new_mode = theme.toggle_appearance()
         self._theme_btn.configure(text="☾ Scuro" if new_mode == "dark" else "☀ Chiaro")
         self.root.configure(fg_color=theme.get_palette()["bg"])
-        # Rebuild the active screen so every widget adopts the new palette.
-        current = getattr(self, "_current_screen", "init")
-        getattr(self, f"mostra_schermata_{current}")()
+        current = getattr(self, "_current_screen", "iniziale")
+        method = getattr(self, f"mostra_schermata_{current}", self.mostra_schermata_iniziale)
+        method()
 
     def _clear_content(self) -> None:
+        if self._content is None:
+            return
         for child in self._content.winfo_children():
             child.destroy()
 
@@ -91,7 +115,7 @@ class AuthApp:
         )
 
     def _set_error(self, message: str) -> None:
-        if self._error_label is not None:
+        if self._error_label is not None and self._error_label.winfo_exists():
             self._error_label.configure(text=message)
 
     # --- Screen 1: Welcome -------------------------------------------------
@@ -175,6 +199,8 @@ class AuthApp:
         self.login_user.focus()
 
     def esegui_login(self) -> None:
+        if self._closing:
+            return
         username = self.login_user.get()
         password = self.login_pass.get()
         if not username or not password:
@@ -200,9 +226,9 @@ class AuthApp:
         widgets.Toast(
             self.root, "Accesso riuscito",
             f"Benvenuto, {risultato['username']}!",
-            kind="success", duration_ms=1600,
+            kind="success", duration_ms=400,
         )
-        self.root.after(450, self.root.destroy)
+        self.root.after(450, self._safe_destroy)
 
     # --- Screen 3: Registration --------------------------------------------
 
@@ -318,7 +344,11 @@ class AuthApp:
 
     def run(self) -> bool:
         """Show auth and then the role-specific window; True means logout."""
-        self.root.mainloop()
+        try:
+            self.root.mainloop()
+        finally:
+            self._cancel_all_after()
+
         if self.session is None:
             return False
         if self.session["role"] == "admin":

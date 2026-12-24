@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import os
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 import customtkinter as ctk
 from tkinter import messagebox
@@ -25,6 +24,7 @@ class Server_GUI:
         self.logout_richiesto = False
         self.server: Optional[Server] = None
         self.server_in_esecuzione = False
+        self._closing = False
 
         self.identity = ServerIdentity.load_or_create()
         self.manager = SessionManager(self.identity)
@@ -41,6 +41,16 @@ class Server_GUI:
         self._build_ui()
         self.carica_utenti()
         self.carica_log()
+
+    def _cancel_all_after(self) -> None:
+        try:
+            for after_id in self.root.tk.call("after", "info"):
+                try:
+                    self.root.after_cancel(after_id)
+                except Exception:
+                    pass
+        except Exception:
+            pass
 
     def _center_window(self) -> None:
         self.root.update_idletasks()
@@ -224,6 +234,8 @@ class Server_GUI:
     # --- Data loading ------------------------------------------------------
 
     def carica_utenti(self) -> None:
+        if self._closing:
+            return
         for child in self.lista_utenti.winfo_children():
             child.destroy()
         p = theme.get_palette()
@@ -281,6 +293,8 @@ class Server_GUI:
             self.carica_utenti()
 
     def carica_log(self) -> None:
+        if self._closing:
+            return
         for child in self.lista_log.winfo_children():
             child.destroy()
         p = theme.get_palette()
@@ -309,12 +323,16 @@ class Server_GUI:
     # --- Server control ----------------------------------------------------
 
     def _ui(self, func, *args, **kwargs) -> None:
+        if self._closing:
+            return
         self._dispatcher.post(func, *args, **kwargs)
 
     def _log_server(self, testo: str) -> None:
         self._ui(self._append_evento, testo)
 
     def _append_evento(self, testo: str) -> None:
+        if self._closing:
+            return
         self.txt_eventi.configure(state="normal")
         self.txt_eventi.insert("end", testo + "\n")
         self.txt_eventi.see("end")
@@ -324,6 +342,8 @@ class Server_GUI:
         self._ui(self._aggiorna_client)
 
     def _aggiorna_client(self) -> None:
+        if self._closing:
+            return
         n = self.server.clients_count() if self.server else 0
         self.lbl_kpi_client.configure(text=str(n))
         for child in self.lista_client.winfo_children():
@@ -389,18 +409,28 @@ class Server_GUI:
         self.chiudi_finestra()
 
     def chiudi_finestra(self) -> None:
+        if self._closing:
+            return
+        self._closing = True
         self._dispatcher.stop()
         if self.server:
             self.server.on_log = None
             self.server.on_client_update = None
-            self.server.close_server()
+            try:
+                self.server.close_server()
+            except Exception:
+                pass
             self.server = None
         self.server_in_esecuzione = False
+        self._cancel_all_after()
         try:
             self.root.destroy()
         except Exception:
             pass
 
     def avvia_grafica(self) -> bool:
-        self.root.mainloop()
+        try:
+            self.root.mainloop()
+        finally:
+            self._cancel_all_after()
         return self.logout_richiesto

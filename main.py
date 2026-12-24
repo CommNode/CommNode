@@ -9,7 +9,9 @@ shown again; closing the window terminates the process.
 
 from __future__ import annotations
 
+import os
 import sys
+import tkinter as tk
 from pathlib import Path
 
 # Make project packages importable when launched as a script.
@@ -23,8 +25,16 @@ from GUI.Components import theme
 
 def main() -> int:
     theme.apply_appearance()
-    while AuthApp().run():
-        pass
+
+    try:
+        should_restart = AuthApp().run()
+    except tk.TclError:
+        should_restart = False
+
+    if should_restart:
+        # Riavvia il processo da zero al logout per evitare residui di Tcl/CustomTkinter
+        os.execv(sys.executable, [sys.executable, *sys.argv])
+
     return 0
 
 

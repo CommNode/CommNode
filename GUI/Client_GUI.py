@@ -21,6 +21,7 @@ class Client_GUI:
         self.token = str(session["token"])
         self.logout_richiesto = False
         self.pinned_fingerprint: Optional[str] = os.getenv("COMMNODE_SERVER_FINGERPRINT") or None
+        self._closing = False
 
         self.root = ctk.CTk()
         self.root.title(f"{theme.APP_NAME} {theme.APP_VERSION} — Chat cifrato")
@@ -42,6 +43,16 @@ class Client_GUI:
         self._theme_btn: Optional[widgets.ActionButton] = None
         self._build_ui()
         self._set_connected(False)
+
+    def _cancel_all_after(self) -> None:
+        try:
+            for after_id in self.root.tk.call("after", "info"):
+                try:
+                    self.root.after_cancel(after_id)
+                except Exception:
+                    pass
+        except Exception:
+            pass
 
     def _center_window(self) -> None:
         self.root.update_idletasks()
@@ -161,7 +172,6 @@ class Client_GUI:
         mode = theme.toggle_appearance()
         self._theme_btn.configure(text="☾" if mode == "dark" else "☀")
         self.root.configure(fg_color=theme.get_palette()["bg"])
-        # Notify the user that components adopt the new theme on next launch.
         widgets.Toast(
             self.root, "Tema aggiornato",
             "Il tema sarà applicato a tutte le finestre al prossimo avvio.",
@@ -171,11 +181,15 @@ class Client_GUI:
     # --- Thread-safe UI helpers -------------------------------------------
 
     def _ui(self, func, *args, **kwargs) -> None:
+        if self._closing:
+            return
         self._dispatcher.post(func, *args, **kwargs)
 
     def _append_bubble(
         self, text: str, side: str = "other", sender: str = "", timestamp: Optional[int] = None
     ) -> None:
+        if self._closing:
+            return
         widgets.ChatBubble(
             self.chat_area, text=text, side=side, sender=sender, timestamp=timestamp
         ).pack(anchor="e" if side == "own" else ("center" if side == "system" else "w"),
@@ -185,6 +199,8 @@ class Client_GUI:
         self.chat_area._parent_canvas.yview_moveto(1.0)
 
     def _set_connected(self, connected: bool, fingerprint: Optional[str] = None) -> None:
+        if self._closing:
+            return
         p = theme.get_palette()
         self.badge.set(
             "Connesso · cifrato" if connected else "Non connesso",
@@ -204,10 +220,15 @@ class Client_GUI:
 
     def _confirm_fingerprint(self, full: str, short: str) -> bool:
         """Called from the network thread: schedule modal prompt on UI thread."""
+        if self._closing:
+            return False
         done = threading.Event()
         answer = {"ok": False}
 
         def prompt():
+            if self._closing:
+                done.set()
+                return
             msg = (
                 f"È la prima connessione a questo server.\n\n"
                 f"Impronta di sicurezza (SHA-256):\n{full}\n\n"
@@ -215,7 +236,7 @@ class Client_GUI:
                 "Confermi di fidarti di questo server?"
             )
             answer["ok"] = messagebox.askyesno("Verifica identità server", msg)
-            if answer["ok"]:
+            if answer["ok"] and not self._closing:
                 self.pinned_fingerprint = full
                 self._ui(self.lbl_fingerprint.configure, text=f"Identità server: {short}")
             done.set()
@@ -246,11 +267,15 @@ class Client_GUI:
         self._ui(self._connessione_riuscita, ip)
 
     def _connessione_fallita(self, errore: str) -> None:
+        if self._closing:
+            return
         self.btn_connect.configure(text="Connetti")
         self._set_connected(False)
         widgets.Toast(self.root, "Connessione non riuscita", errore, kind="error", duration_ms=5000)
 
     def _connessione_riuscita(self, ip: str) -> None:
+        if self._closing:
+            return
         self.btn_connect.configure(text="Connetti")
         self._set_connected(True, self.client.server_fingerprint)
         self._append_bubble(f"Connessione cifrata stabilita con {ip}", side="system")
@@ -307,10 +332,23 @@ class Client_GUI:
         self.on_closing()
 
     def on_closing(self) -> None:
+        if self._closing:
+            return
+        self._closing = True
         self._dispatcher.stop()
-        self.client.disconnect()
-        self.root.destroy()
+        try:
+            self.client.disconnect()
+        except Exception:
+            pass
+        self._cancel_all_after()
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
 
     def run(self) -> bool:
-        self.root.mainloop()
+        try:
+            self.root.mainloop()
+        finally:
+            self._cancel_all_after()
         return self.logout_richiesto
