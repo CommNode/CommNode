@@ -1,35 +1,8 @@
-# CommNode - Dependencies
-# 
-# Questo progetto utilizza principalmente moduli del Python Standard Library.
-# Le seguenti librerie sono opzionali e possono essere installate per funzionalità avanzate.
+# CommNode 1.0.0 - Runtime dependencies
 #
-# Per il tema scuro e le colori avanzati:
-# - nessuna dipendenza esterna richiesta (usa colori definiti nel codice)
-#
-# Per l'hashing argon2 (opzionale, migliora sicurezza password):
-# pip install argon2-cffi>=21.0.0
-#
-# Per il rate limiting più avanzato:
-# pip install ratelimit>=2.3.0
-#
-# Per il logging strutturato opzionale:
-# pip install structlog>=22.1.0
-#
-# Per il deployment e configurazione avanzata:
-# pip install python-dotenv>=1.0.0  # Per caricare .env file
-#
-# Dipendenze di sistema (già incluse in Python):
-# - tkinter: GUI toolkit (incluse in Python)
-# - sqlite3: Database library (incluse in Python)
-# - hashlib: Cryptographic hashes (incluse in Python)
-# - os, sys, threading: Moduli standard
-
-# Standard Library (sempre disponibile):
-# - socket, threading, sqlite3, hashlib, os, sys, pathlib
-# - tkinter: GUI toolkit (incluse in Python)
-# - json, base64, decimal: Moduli vari
-
-# Opzionale - installare solo se necessari:
-# argon2-cffi>=21.0.0  # Hashting password migliore di PBKDF2
-# ratelimit>=2.3.0     # Rate limiting più sofisticato
-# python-dotenv>=1.0.0 # Caricamento variabili d'ambiente da file .env
+# Cryptography is mandatory: it provides X25519, Ed25519, AES-GCM and HKDF
+# used to authenticate and encrypt the JSON protocol on the network.
+# argon2-cffi is mandatory for memory-hard password hashing (Argon2id).
+argon2-cffi>=23.1.0
+cryptography>=42.0.0
+customtkinter>=5.2.2

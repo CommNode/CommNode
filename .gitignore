@@ -1,8 +1,21 @@
 .venv/
+venv/
 __pycache__/
 *.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
 .idea/
+.vscode/
+
+# Persistent secrets and local databases
 DB/Dati_Accesso.sqlite
-Client/__pycache__/
-GUI/__pycache__/
-Server/__pycache__/
+DB/Dati_Accesso.sqlite-*
+DB/server_identity.key
+*.sqlite
+*.sqlite3
+*.key
+
+# Local test artifacts
+.env

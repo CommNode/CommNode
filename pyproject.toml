@@ -1,35 +1,37 @@
 [project]
 name = "CommNode"
-version = "0.0.3"
-description = "Python client-server socket utility with threaded concurrency for real-time network communication"
-requires-python = ">=3.8"
-license = "MIT"
+version = "1.0.0"
+description = "Encrypted, role-based LAN chat with a CustomTkinter GUI and a JSON protocol"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+authors = [
+    { name = "cipriano-salvatore", email = "cipriano.salvatore@outlook.com" },
+]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Topic :: Communications :: Chat",
+]
+dependencies = [
+    "argon2-cffi>=23.1.0",
+    "cryptography>=42.0.0",
+    "customtkinter>=5.2.2",
+]
 
 [build-system]
 requires = ["setuptools>=61.0"]
-build-backend = "setuptools.backends._legacy:_Backend"
+build-backend = "setuptools.build_meta"
 
 [project.scripts]
-start-server = "main:Server_GUI.avvia_grafica"
-start-client = "main:CommNodeApp.run"
+commnode = "main:main"
 
 [project.urls]
-Homepage = "https://github.com/yourusername/CommNode"
-Repository = "https://github.com/yourusername/CommNode"
-
-[dependencies]
-# Core dependencies (minimal)
-# Tkinter is included with Python standard library
-# SQLite3 is included with Python standard library
-# No external runtime dependencies needed for core functionality
-
-[optional-dependencies]
-gui = [
-    "pygments>=2.10.0",  # Per highlight syntax highlighting optional
-]
-server = [
-    "pywin32>=305; platform_system=='Windows'",  # Opzionale per funzionalità Windows
-]
+Homepage = "https://github.com/ciprianos-oss/CommNode"
+Repository = "https://github.com/ciprianos-oss/CommNode"
 
 [tool.setuptools.packages.find]
-include = ["CommNode", "CommNode.*"]
+include = ["Core*", "DB*", "Client*", "Server*", "GUI*"]
+
+[tool.unittest]
+start-dir = "test"
