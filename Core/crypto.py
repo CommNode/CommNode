@@ -232,6 +232,7 @@ def derive_directional_keys(
 
     ``transcript`` must contain both ephemeral public keys and both nonces in a
     canonical order so that an active MitM cannot relay a different handshake.
+    Both peers obtain the same ``(c2s_key, s2c_key)`` pair.
     """
     shared = private.exchange(load_x25519_public(peer_public_raw))
     hkdf = HKDF(
@@ -239,6 +240,19 @@ def derive_directional_keys(
     )
     material = hkdf.derive(shared)
     return material[:32], material[32:]
+
+
+def derive_channel_ciphers(
+    private: x25519.X25519PrivateKey,
+    peer_public_raw: bytes,
+    transcript: bytes,
+    is_server: bool,
+) -> Tuple[DirectionalCipher, DirectionalCipher]:
+    """Return ``(send_cipher, recv_cipher)`` for one endpoint of the channel."""
+    c2s_key, s2c_key = derive_directional_keys(private, peer_public_raw, transcript)
+    if is_server:
+        return DirectionalCipher(s2c_key), DirectionalCipher(c2s_key)
+    return DirectionalCipher(c2s_key), DirectionalCipher(s2c_key)
 
 
 def derive_hmac_key(master: bytes, info: bytes) -> bytes:

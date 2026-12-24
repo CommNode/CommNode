@@ -74,6 +74,12 @@ class TestKeyAgreementAndSignatures(unittest.TestCase):
         self.assertEqual(s2a, s2b)
         self.assertNotEqual(a2s, s2a)
 
+        send_a, recv_a = crypto.derive_channel_ciphers(priv_a, pub_b, transcript, is_server=False)
+        send_b, recv_b = crypto.derive_channel_ciphers(priv_b, pub_a, transcript, is_server=True)
+        aad = b"ctx"
+        self.assertEqual(recv_b.decrypt(send_a.encrypt(b"from client", aad), aad), b"from client")
+        self.assertEqual(recv_a.decrypt(send_b.encrypt(b"from server", aad), aad), b"from server")
+
     def test_fingerprints(self):
         _, public = crypto.generate_ed25519_keypair()
         fp = crypto.fingerprint(public)
