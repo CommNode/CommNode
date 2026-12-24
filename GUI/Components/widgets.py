@@ -1,46 +1,329 @@
-import tkinter as tk
-from tkinter import scrolledtext
-from .style import FONT_MONO, configure_chat_tags
+"""Reusable CustomTkinter components used across CommNode windows."""
 
-class ChatScrolledText(scrolledtext.ScrolledText):
-    """Area di testo scorrevole per log server o chat client, thread-safe e formattata."""
-    def __init__(self, parent, height=15, **kwargs):
-        super().__init__(parent, height=height, font=FONT_MONO, padx=8, pady=8, **kwargs)
-        self.config(state="disabled")
-        configure_chat_tags(self)
+from __future__ import annotations
 
-    def append_message(self, message, tag=None):
-        """Aggiunge un messaggio in fondo all'area di testo in modo sicuro."""
-        self.config(state="normal")
-        if tag:
-            self.insert(tk.END, message, tag)
-        else:
-            self.insert(tk.END, message)
-        self.see(tk.END)
-        self.config(state="disabled")
+import datetime as _dt
+from typing import Callable, Optional
 
-    def clear(self):
-        """Pulisce completamente il widget di testo."""
-        self.config(state="normal")
-        self.delete(1.0, tk.END)
-        self.config(state="disabled")
+import customtkinter as ctk
+
+from Core import crypto
+from GUI.Components import theme
 
 
-class ClientListArea(scrolledtext.ScrolledText):
-    """Area dedicata alla visualizzazione della lista degli IP dei client connessi."""
-    def __init__(self, parent, height=6, **kwargs):
-        super().__init__(parent, height=height, font=FONT_MONO, padx=5, pady=5, **kwargs)
-        self.config(state="disabled")
+class AppCard(ctk.CTkFrame):
+    """Rounded surface card with a subtle border."""
 
-    def update_clients(self, client_connected_dict):
-        """Aggiorna la lista dei client attivi passandogli il dizionario dal server."""
-        self.config(state="normal")
-        self.delete(1.0, tk.END)
-        
-        if client_connected_dict:
-            for addr in client_connected_dict.values():
-                self.insert(tk.END, f"• {addr[0]}:{addr[1]}\n")
-        else:
-            self.insert(tk.END, "In attesa di connessioni...")
-            
-        self.config(state="disabled")
+    def __init__(self, master, padding: int = theme.PAD_LG, **kwargs):
+        palette = theme.get_palette()
+        kwargs.setdefault("corner_radius", theme.RADIUS_CARD)
+        kwargs.setdefault("border_width", 1)
+        kwargs.setdefault("fg_color", palette["surface"])
+        kwargs.setdefault("border_color", palette["border"])
+        super().__init__(master, **kwargs)
+        self._padding = padding
+
+
+class ActionButton(ctk.CTkButton):
+    """Consistent primary/secondary/danger/ghost button."""
+
+    VARIANTS = {
+        "primary": ("primary", "primary_hover", "primary_text"),
+        "secondary": ("surface_alt", "surface_hover", "text"),
+        "danger": ("danger", "danger_hover", "#FFFFFF"),
+        "success": ("success", "success_hover", "#FFFFFF"),
+        "ghost": ("surface", "surface_hover", "text_muted"),
+    }
+
+    def __init__(
+        self,
+        master,
+        text: str = "",
+        variant: str = "primary",
+        height: int = 42,
+        font_size: int = 13,
+        **kwargs,
+    ):
+        palette = theme.get_palette()
+        fg_key, hover_key, text_key = self.VARIANTS.get(variant, self.VARIANTS["primary"])
+        kwargs.setdefault("fg_color", palette[fg_key])
+        kwargs.setdefault("hover_color", palette[hover_key])
+        kwargs.setdefault("text_color", palette[text_key])
+        kwargs.setdefault("corner_radius", theme.RADIUS_BUTTON)
+        kwargs.setdefault("font", theme.font(font_size, "bold"))
+        kwargs.setdefault("border_width", 1 if variant == "secondary" else 0)
+        if variant == "secondary":
+            kwargs.setdefault("border_color", palette["border"])
+        super().__init__(master, text=text, height=height, **kwargs)
+
+
+class LabeledEntry(ctk.CTkFrame):
+    """Label + entry with optional secret visibility toggle."""
+
+    def __init__(
+        self,
+        master,
+        label: str,
+        placeholder: str = "",
+        secret: bool = False,
+        on_change: Optional[Callable[[str], None]] = None,
+        **kwargs,
+    ):
+        palette = theme.get_palette()
+        super().__init__(master, fg_color="transparent")
+        self._palette = palette
+        self._secret = secret
+        self._visible = False
+        self._on_change = on_change
+
+        self.label = ctk.CTkLabel(
+            self, text=label, font=theme.font(12, "bold"),
+            text_color=palette["text_muted"], anchor="w",
+        )
+        self.label.pack(fill="x", pady=(0, 6))
+
+        row = ctk.CTkFrame(self, fg_color="transparent")
+        row.pack(fill="x")
+
+        self.entry = ctk.CTkEntry(
+            row,
+            placeholder_text=placeholder,
+            show="*" if secret else "",
+            height=42,
+            corner_radius=theme.RADIUS_INPUT,
+            fg_color=palette["surface_alt"],
+            border_color=palette["border"],
+            text_color=palette["text"],
+            placeholder_text_color=palette["text_muted"],
+            font=theme.font(13),
+        )
+        self.entry.pack(side="left", fill="x", expand=True)
+
+        self.toggle_btn: Optional[ctk.CTkButton] = None
+        if secret:
+            self.toggle_btn = ctk.CTkButton(
+                row, text="Mostra", width=76, height=42,
+                corner_radius=theme.RADIUS_INPUT,
+                fg_color=palette["surface_alt"], hover_color=palette["surface_hover"],
+                text_color=palette["text_muted"], font=theme.font(11, "bold"),
+                command=self._toggle_visibility,
+            )
+            self.toggle_btn.pack(side="right", padx=(8, 0))
+
+        if on_change:
+            self.entry.bind("<KeyRelease>", lambda _e: on_change(self.get()))
+
+    def _toggle_visibility(self) -> None:
+        self._visible = not self._visible
+        self.entry.configure(show="" if self._visible else "*")
+        if self.toggle_btn:
+            self.toggle_btn.configure(text="Nascondi" if self._visible else "Mostra")
+
+    def get(self) -> str:
+        return self.entry.get().strip()
+
+    def set(self, value: str) -> None:
+        self.entry.delete(0, "end")
+        self.entry.insert(0, value)
+
+    def clear(self) -> None:
+        self.entry.delete(0, "end")
+
+    def focus(self) -> None:
+        self.entry.focus_set()
+
+
+class StatusBadge(ctk.CTkFrame):
+    """Pill with a colored status dot and a short label."""
+
+    def __init__(self, master, text: str = "Non connesso", color: Optional[str] = None):
+        palette = theme.get_palette()
+        super().__init__(
+            master,
+            fg_color=palette["surface_alt"],
+            corner_radius=theme.RADIUS_PILL,
+            height=28,
+        )
+        self._palette = palette
+        self.dot = ctk.CTkLabel(
+            self, text="●", font=theme.font(11),
+            text_color=color or palette["danger"], width=16,
+        )
+        self.dot.pack(side="left", padx=(10, 2))
+        self.label = ctk.CTkLabel(
+            self, text=text, font=theme.font(11, "bold"),
+            text_color=palette["text"],
+        )
+        self.label.pack(side="left", padx=(0, 12))
+
+    def set(self, text: str, color: str) -> None:
+        self.dot.configure(text_color=color)
+        self.label.configure(text=text)
+
+
+class StrengthMeter(ctk.CTkFrame):
+    """Live password strength indicator for registration."""
+
+    COLORS = ("#EF4444", "#F97316", "#F59E0B", "#22C55E", "#16A34A")
+
+    def __init__(self, master):
+        palette = theme.get_palette()
+        super().__init__(master, fg_color="transparent")
+        self.label = ctk.CTkLabel(
+            self, text="Sicurezza password: —", font=theme.font(11),
+            text_color=palette["text_muted"], anchor="w",
+        )
+        self.label.pack(fill="x", pady=(6, 4))
+        self.bar = ctk.CTkProgressBar(
+            self, height=6, corner_radius=3,
+            fg_color=palette["surface_alt"], progress_color=self.COLORS[0],
+        )
+        self.bar.set(0)
+        self.bar.pack(fill="x")
+
+    def update(self, password: str) -> None:
+        score = crypto.password_score(password)
+        self.bar.set(score / 4)
+        self.bar.configure(progress_color=self.COLORS[score])
+        labels = ("—", "Debole", "Sufficiente", "Forte", "Molto forte")
+        self.label.configure(text=f"Sicurezza password: {labels[score]}")
+
+
+class ChatBubble(ctk.CTkFrame):
+    """Chat message bubble rendered inside a scrollable frame."""
+
+    def __init__(
+        self,
+        master,
+        text: str,
+        side: str = "other",
+        sender: str = "",
+        timestamp: Optional[int] = None,
+    ):
+        palette = theme.get_palette()
+        is_own = side == "own"
+        is_system = side == "system"
+        bg = (
+            palette["chat_system"] if is_system else
+            palette["chat_own"] if is_own else palette["chat_other"]
+        )
+        fg = palette["text_muted"] if is_system else (
+            "#FFFFFF" if is_own and theme.current_mode() == "dark" else palette["text"]
+        )
+        super().__init__(
+            master,
+            fg_color=bg,
+            corner_radius=14,
+            border_width=0 if is_system else 1,
+            border_color=palette["border"] if not is_own else bg,
+        )
+        self._palette = palette
+
+        if is_system:
+            ctk.CTkLabel(
+                self, text=text, font=theme.font(11), text_color=fg,
+                wraplength=460, justify="center",
+            ).pack(padx=14, pady=5)
+            return
+
+        header = f"{sender}  ·  {_dt.datetime.fromtimestamp(timestamp or _dt.datetime.now().timestamp()).strftime('%H:%M')}"
+        ctk.CTkLabel(
+            self, text=header, font=theme.font(10, "bold"),
+            text_color=palette["info"] if is_own else palette["text_muted"],
+            anchor="w",
+        ).pack(anchor="w", padx=14, pady=(8, 2))
+        ctk.CTkLabel(
+            self, text=text, font=theme.font(13), text_color=fg,
+            wraplength=440, justify="left", anchor="w",
+        ).pack(anchor="w", padx=14, pady=(0, 8))
+
+
+class ToolTip:
+    """Lightweight rounded tooltip for CustomTkinter widgets."""
+
+    def __init__(self, widget, text: str, delay_ms: int = 450):
+        self.widget = widget
+        self.text = text
+        self.delay_ms = delay_ms
+        self._window = None
+        self._after_id = None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self._cancel, add="+")
+        widget.bind("<ButtonPress>", self._cancel, add="+")
+
+    def _schedule(self, _event=None):
+        self._cancel()
+        self._after_id = self.widget.after(self.delay_ms, self._show)
+
+    def _show(self):
+        self._after_id = None
+        if self._window or not self.text.strip():
+            return
+        x = self.widget.winfo_rootx() + 12
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
+        win = ctk.CTkToplevel(self.widget)
+        win.wm_overrideredirect(True)
+        win.wm_geometry(f"+{x}+{y}")
+        palette = theme.get_palette()
+        ctk.CTkLabel(
+            win, text=self.text, font=theme.font(11),
+            fg_color=palette["tooltip_bg"], text_color="#F8FAFC",
+            corner_radius=8, padx=10, pady=6,
+        ).pack()
+        self._window = win
+
+    def _cancel(self, _event=None):
+        if self._after_id:
+            try:
+                self.widget.after_cancel(self._after_id)
+            except Exception:
+                pass
+            self._after_id = None
+        if self._window:
+            try:
+                self._window.destroy()
+            except Exception:
+                pass
+            self._window = None
+
+
+class Toast(ctk.CTkToplevel):
+    """Temporary corner notification that does not block the UI."""
+
+    def __init__(self, parent, title: str, message: str, kind: str = "info", duration_ms: int = 3500):
+        super().__init__(parent)
+        palette = theme.get_palette()
+        accent = {
+            "success": palette["success"],
+            "error": palette["danger"],
+            "warning": palette["warning"],
+        }.get(kind, palette["info"])
+        self.wm_overrideredirect(True)
+        self.wm_attributes("-topmost", True)
+        self.configure(fg_color=palette["surface"])
+
+        frame = ctk.CTkFrame(
+            self, fg_color=palette["surface"], border_width=1,
+            border_color=palette["border"], corner_radius=theme.RADIUS_CARD,
+        )
+        frame.pack(fill="both", expand=True, padx=1, pady=1)
+        ctk.CTkLabel(
+            frame, text=title, font=theme.font(12, "bold"),
+            text_color=accent, anchor="w",
+        ).pack(fill="x", padx=(14, 14), pady=(12, 2))
+        ctk.CTkLabel(
+            frame, text=message, font=theme.font(12),
+            text_color=palette["text"], wraplength=300, anchor="w", justify="left",
+        ).pack(fill="x", padx=14, pady=(0, 12))
+
+        self.update_idletasks()
+        w, h = 340, self.winfo_reqheight()
+        screen_w, screen_h = self.winfo_screenwidth(), self.winfo_screenheight()
+        self.geometry(f"{w}x{h}+{screen_w - w - 24}+{screen_h - h - 24}")
+        self.after(duration_ms, self.destroy)
+
+
+# Backward-compatible helper (kept for older widgets importing style.py).
+def configure_chat_tags(widget) -> None:
+    """No-op compatibility hook; CustomTkinter bubbles do not use text tags."""
+    return None
