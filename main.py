@@ -30,6 +30,8 @@ class CommNodeApp:
         self.root.resizable(False, False)
 
         self.ruolo_autenticato = None
+        self.session_token = None
+        self.username_autenticato = None
 
         # Widget creati nelle varie schermate: inizializzati qui per evitare
         # il warning "attributo definito fuori da __init__".
@@ -123,9 +125,10 @@ class CommNodeApp:
         ruolo = risultato["ruolo"]
         messagebox.showinfo("Successo", f"Benvenuto, {username}!\nRuolo rilevato: {ruolo.upper()}")
 
-        # Salva il ruolo e chiude la finestra di login: la schermata successiva
-        # viene aperta in run(), dopo che questo mainloop e' terminato.
+        # Salva il ruolo e il token di sessione, poi chiude la finestra di login.
         self.ruolo_autenticato = ruolo.lower()
+        self.session_token = risultato["token"]
+        self.username_autenticato = risultato["username"]
         self.root.destroy()
 
     # ==========================================
@@ -195,8 +198,8 @@ class CommNodeApp:
 
         registrato = registra_utente(username, password, ruolo=ruolo_scelto)
 
-        if not registrato:
-            messagebox.showerror("Errore", "Lo username scelto esiste già. Scegline un altro.")
+        if not registrato["successo"]:
+            messagebox.showerror("Registrazione Negata", registrato["messaggio"])
             return
 
         messagebox.showinfo(
