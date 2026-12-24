@@ -24,11 +24,11 @@ Examples of unacceptable behavior:
 
 ## Scope
 
-This Code of Conduct applies within project spaces and in public spaces when an individual is representing the project or its community. Anyone who violates this Code of Conduct may be removed from these spaces and may not be able to contribute to this project further.
+This Code of Conduct applies within project spaces (issues, pull requests, discussions) and in public spaces when an individual is representing CommNode or its community. Anyone who violates this Code of Conduct may be removed from these spaces and may not be able to contribute to this project further.
 
 ## Enforcement
 
-Project maintainers are responsible for clarifying and enforcing our standards of acceptable behavior and will respond to any reports in a way they deem appropriate and fair.
+Project maintainers are responsible for clarifying and enforcing our standards of acceptable behavior and will respond to any reports in a way they deem appropriate and fair. Reports may be sent privately to **cipriano.salvatore@outlook.com**; they will be handled confidentially.
 
 ## Attribution
 

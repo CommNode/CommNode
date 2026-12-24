@@ -1,58 +1,69 @@
-# Contributing to CommNode
+# Contributing to CommNode 1.0.0
 
-Thank you for considering contributing to CommNode! This project is built with ❤️ by the community.
+Thank you for considering contributing to CommNode! This project is built with care by the community.
 
 ## Ways to Contribute
 
-- **Report bugs** - Open an issue with a clear title and description
-- **Fix bugs** - Submit pull requests with bug fixes
-- **Implement features** - New features are welcome, please open an issue first to discuss
-- **Improve documentation** - Help update or translate the README
-- **Test the project** - Run existing tests and report results
+- **Report bugs** — open an issue with a clear title, reproduction steps and environment
+- **Report security issues privately** — follow [SECURITY.md](SECURITY.md), never open a public issue
+- **Fix bugs** — submit focused pull requests with regression tests
+- **Implement features** — open an issue first to discuss the design
+- **Improve documentation** — README, [docs/PROTOCOL.md](docs/PROTOCOL.md) and translations
+- **Test the project** — run the suite on your platform and report results
+
+## Development Setup
+
+```bash
+git checkout release/1.0.0
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+python main.py
+```
+
+Run all tests before and after your changes:
+
+```bash
+python -m unittest discover -s test -p 'test_*.py' -v
+```
+
+Tests use temporary SQLite databases and Ed25519 identity keys via `COMMNODE_DB_PATH` and `COMMNODE_SERVER_KEY_PATH`; they never touch your real data. On Linux, GUI tests need a display (`DISPLAY=:0` or Xvfb).
+
+## Project Layers
+
+| Layer | Responsibility |
+| --- | --- |
+| `Core/` | Configuration, cryptographic primitives, JSON protocol, server identity and sessions |
+| `DB/` | SQLite schema/migrations, Argon2id authentication, lockouts, audit logging |
+| `Server/` | Threaded TCP relay, signed handshake, JSON UDP discovery |
+| `Client/` | Discovery, fingerprint trust verification, encrypted channel |
+| `GUI/` | CustomTkinter theme, reusable components, auth/chat/admin windows |
+| `test/` | Unit, loopback integration, GUI functional and end-to-end tests |
+
+When adding a message type or changing a payload, update `Core/protocol.py`, both network peers, `docs/PROTOCOL.md` and the tests in the same pull request.
 
 ## Development Process
 
-1. **Fork the repository** and create a branch from `main`
-2. **Create a new branch** for your feature/fix: `git checkout -b feature/amazing-feature`
-3. **Write code** following the existing style and conventions
-4. **Test your changes** thoroughly
-5. **Commit with clear messages** referencing related issues
-6. **Push to your fork** and open a Pull Request
+1. Fork the repository and create a branch from `release/1.0.0` (`git checkout -b feature/my-feature`).
+2. Keep changes minimal and focused; write tests for every new behaviour.
+3. Follow PEP 8, use type hints and document public functions/classes.
+4. Never introduce custom cryptography; use `cryptography` and `argon2-cffi`.
+5. Do not commit persistent databases (`*.sqlite`), identity keys (`*.key`), `.env` or editor artifacts.
+6. Commit with clear conventional messages (`feat(core): ...`, `fix(gui): ...`, `test(db): ...`).
+7. Ensure the full test suite passes, then open a Pull Request describing the change and test evidence.
 
-## Bug Fix Process
+## Pull Request Checklist
 
-- Use the issue tracker to report bugs
-- Include steps to reproduce the problem
-- Mention your environment (OS, Python version)
-- Submit a pull request with a fix
-
-## Feature Request Process
-
-- Open an issue describing the proposed feature
-- Discuss the approach with maintainers
-- Wait for approval before implementing
-- Submit the feature as a pull request
-
-## Coding Standards
-
-- Follow Python PEP 8 style guidelines
-- Use type hints where appropriate
-- Document public functions and classes
-- Keep changes minimal and focused
-- Ensure backward compatibility when possible
-
-## Pull Request Guidelines
-
-- Fill the PR template completely
-- Ensure all tests pass
-- Lint your code before submitting
-- Link any related issues
-- Be responsive to feedback
+- [ ] All 81+ tests pass locally
+- [ ] New code has tests and type hints
+- [ ] Protocol/docs updated if wire format changed
+- [ ] No secrets, databases or keys committed
+- [ ] Security implications considered (see [SECURITY.md](SECURITY.md))
 
 ## Recognition
 
-Contributors will be recognized in the project's README and release notes.
+Contributors are credited in the release notes and project documentation.
 
-## Questions?
+## Questions
 
-Open an issue or contact the maintainers for any questions about contributing.
+Open an issue for general questions, or contact the maintainers privately for security matters.
