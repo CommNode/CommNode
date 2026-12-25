@@ -54,10 +54,13 @@ class ServerIdentity:
             os.write(fd, raw)
         finally:
             os.close(fd)
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
+        # POSIX enforces owner-only access; Windows relies on the user profile's
+        # NTFS ACLs because os.chmod only toggles the read-only flag there.
+        if os.name != "nt":
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
         identity = cls(crypto.load_ed25519_private(raw))
         assert identity.public_raw == public
         return identity

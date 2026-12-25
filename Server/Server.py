@@ -107,6 +107,8 @@ class Server:
         self._closed = False
         try:
             self.server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            # SO_REUSEADDR works on Windows/macOS/Linux and lets the dashboard
+            # restart the listener without waiting for TIME_WAIT to expire.
             self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             self.server.bind((self.ip, self.port))
             self.server.listen()
@@ -125,7 +127,8 @@ class Server:
         """Answer LAN discovery probes with a JSON reply containing our fingerprint."""
         self.udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.udp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.udp_sock.bind(("", self.discovery_port))
+        # Bind explicitly to IPv4 INADDR_ANY (consistent across Windows/macOS/Linux).
+        self.udp_sock.bind(("0.0.0.0", self.discovery_port))
         self.udp_sock.settimeout(1.0)
         sock = self.udp_sock
 

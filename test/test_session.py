@@ -5,6 +5,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from Core import config, crypto, session
 
@@ -19,6 +20,16 @@ class TestServerIdentity(unittest.TestCase):
             self.assertEqual(ident.fingerprint, again.fingerprint)
             if hasattr(os, "getuid") and os.getuid() != 0:
                 self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+
+    def test_chmod_is_skipped_on_windows(self):
+        fake_os = mock.Mock(wraps=os)
+        fake_os.name = "nt"
+        for flag in ("O_WRONLY", "O_CREAT", "O_EXCL"):
+            setattr(fake_os, flag, getattr(os, flag))
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(session, "os", fake_os):
+            session.ServerIdentity.load_or_create(Path(tmp) / "identity.key")
+            fake_os.chmod.assert_not_called()
 
     def test_corrupted_key_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:

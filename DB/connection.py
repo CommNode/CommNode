@@ -179,15 +179,19 @@ def init_db() -> None:
     finally:
         conn.close()
 
-    try:
-        os.chmod(path, 0o600)
-        wal = path.with_name(path.name + "-wal")
-        shm = path.with_name(path.name + "-shm")
-        for extra in (wal, shm):
-            if extra.exists():
-                os.chmod(extra, 0o600)
-    except OSError:
-        pass
+    # On POSIX restrict owner access; on Windows os.chmod only changes the
+    # read-only flag and SQLite WAL/SHM files may be locked, so rely on the
+    # containing user profile's NTFS ACLs instead.
+    if os.name != "nt":
+        try:
+            os.chmod(path, 0o600)
+            wal = path.with_name(path.name + "-wal")
+            shm = path.with_name(path.name + "-shm")
+            for extra in (wal, shm):
+                if extra.exists():
+                    os.chmod(extra, 0o600)
+        except OSError:
+            pass
     if appena_creato:
         logger.info("Creato database 1.0.0 in %s", path)
 

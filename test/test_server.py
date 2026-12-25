@@ -159,6 +159,12 @@ class TestServer(unittest.TestCase):
             sock_a.close()
             sock_b.close()
 
+    def test_udp_socket_binds_ipv4_any_address(self):
+        self.assertIsNotNone(self.server.udp_sock)
+        self.assertEqual(self.server.udp_sock.family, socket.AF_INET)
+        self.assertEqual(self.server.udp_sock.getsockname()[0], "0.0.0.0")
+        self.assertEqual(self.server.udp_sock.getsockname()[1], self.server.discovery_port)
+
     def test_udp_discovery_returns_json_with_fingerprint(self):
         udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         udp.settimeout(2)
