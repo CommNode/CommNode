@@ -58,7 +58,7 @@ When adding a message type or changing a payload, update `Core/protocol.py`, bot
 
 ## Pull Request Checklist
 
-- [ ] All 92+ tests pass locally
+- [ ] All 93+ tests pass locally
 - [ ] New code has tests and type hints
 - [ ] Protocol/docs updated if wire format changed
 - [ ] No secrets, databases or keys committed

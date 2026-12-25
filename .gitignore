@@ -9,6 +9,11 @@ dist/
 .idea/
 .vscode/
 
+# OS-generated metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+
 # Persistent secrets and local databases
 DB/Dati_Accesso.sqlite
 DB/Dati_Accesso.sqlite-*

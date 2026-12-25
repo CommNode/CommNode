@@ -19,7 +19,7 @@ First stable release. Complete redesign of the GUI, authentication and network p
 - **Hardened database layer** (`DB/connection.py`): schema v1 with `audit_eventi`, WAL mode, 0600 permissions, Argon2id migration, username/password policy, per-account/IP lockouts, generic auth errors, ban/delete protections and admin-limit triggers.
 - **Encrypted server** (`Server/Server.py`): signed handshake, encrypted JSON chat relay, presence events, ping/pong, rate limiting and JSON UDP discovery.
 - **Encrypted client** (`Client/Client.py`): JSON UDP discovery, Ed25519 signature + fingerprint verification (pinning/TOFU), encrypted auth/chat, fail-closed trust policy and callback dispatch.
-- **Comprehensive `unittest` suite** (92 tests) covering configuration, crypto, protocol, sessions, database, server, client, GUI components, auth/chat/admin windows, startup restart and full-stack end-to-end flows.
+- **Comprehensive `unittest` suite** (93 tests) covering configuration, crypto, protocol, sessions, database, server, client, GUI components, auth/chat/admin windows, startup restart and full-stack end-to-end flows.
 - **Documentation**: rewritten `README.md`, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`; added `CHANGELOG.md`, `docs/PROTOCOL.md` and `.dockerignore`.
 
 ### Changed

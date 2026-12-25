@@ -118,7 +118,7 @@ CommNode/
 │       ├── theme.py               # Palettes, typography, tokens
 │       ├── widgets.py             # Cards, buttons, entries, bubbles, UI dispatcher
 │       └── style.py               # Compatibility aliases
-├── test/                          # unittest suite (92 tests)
+├── test/                          # unittest suite (93 tests)
 ├── docs/
 │   └── PROTOCOL.md                # Wire protocol specification
 ├── main.py                        # Official entry point
