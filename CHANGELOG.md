@@ -19,11 +19,12 @@ First stable release. Complete redesign of the GUI, authentication and network p
 - **Hardened database layer** (`DB/connection.py`): schema v1 with `audit_eventi`, WAL mode, 0600 permissions, Argon2id migration, username/password policy, per-account/IP lockouts, generic auth errors, ban/delete protections and admin-limit triggers.
 - **Encrypted server** (`Server/Server.py`): signed handshake, encrypted JSON chat relay, presence events, ping/pong, rate limiting and JSON UDP discovery.
 - **Encrypted client** (`Client/Client.py`): JSON UDP discovery, Ed25519 signature + fingerprint verification (pinning/TOFU), encrypted auth/chat, fail-closed trust policy and callback dispatch.
-- **Comprehensive `unittest` suite** (81 tests) covering configuration, crypto, protocol, sessions, database, server, client, GUI components, auth/chat/admin windows and full-stack end-to-end flows.
+- **Comprehensive `unittest` suite** (92 tests) covering configuration, crypto, protocol, sessions, database, server, client, GUI components, auth/chat/admin windows, startup restart and full-stack end-to-end flows.
 - **Documentation**: rewritten `README.md`, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`; added `CHANGELOG.md`, `docs/PROTOCOL.md` and `.dockerignore`.
 
 ### Changed
 
+- Cross-platform support for Windows and macOS: OS-specific default data directories (`%LOCALAPPDATA%\CommNode`, `~/Library/Application Support/CommNode`), platform-aware logout restart, native Tk fonts and Windows DPI awareness, BMP-safe UI symbols, explicit IPv4 discovery bind, and POSIX-only `0600` chmod calls.
 - Wire format is now **JSON** instead of plaintext newline-delimited strings; all post-handshake application traffic is AES-256-GCM encrypted.
 - Passwords are now stored as Argon2id PHC strings; 0.0.x PBKDF2 hashes are migrated transparently at login.
 - Roles now use `client` / `admin` with at most two active administrators enforced by triggers.
