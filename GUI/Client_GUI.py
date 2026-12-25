@@ -77,7 +77,7 @@ class Client_GUI:
         ).pack(side="left", padx=(theme.PAD_LG, 16))
 
         ctk.CTkLabel(
-            header, text=f"👤 {self.username}", font=theme.font(12, "bold"),
+            header, text=f"● {self.username}", font=theme.font(12, "bold"),
             text_color=p["text"],
         ).pack(side="left", padx=(0, 14))
 
@@ -147,7 +147,7 @@ class Client_GUI:
         self.entry_msg.pack(side="left", fill="x", expand=True, padx=(0, 10))
         self.entry_msg.bind("<Return>", lambda _e: self.send_message())
         self.btn_send = widgets.ActionButton(
-            input_bar, text="Invia  ➤", width=120, height=44,
+            input_bar, text="Invia  →", width=120, height=44,
             command=self.send_message,
         )
         self.btn_send.pack(side="right")

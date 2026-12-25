@@ -130,7 +130,7 @@ class AuthApp:
         card.pack(fill="both", expand=True, pady=12)
 
         ctk.CTkLabel(
-            card, text="🔐", font=theme.font(54),
+            card, text="◈", font=theme.font(54), text_color=p["primary"],
         ).pack(pady=(56, 12))
         ctk.CTkLabel(
             card, text="Comunicazione protetta", font=theme.font(22, "bold"),
