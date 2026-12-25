@@ -17,6 +17,7 @@ class AuthApp:
 
     def __init__(self) -> None:
         self.root = ctk.CTk()
+        theme.register_root(self.root)
         self.root.title(f"{theme.APP_NAME} {theme.APP_VERSION} — Accesso")
         self.root.geometry("480x640")
         self.root.minsize(440, 600)
@@ -56,7 +57,7 @@ class AuthApp:
     def _center_window(self) -> None:
         self.root.update_idletasks()
         w, h = 480, 640
-        x = (self.root.winfo_screenwidth() - w) // 2
+        x = max(0, (self.root.winfo_screenwidth() - w) // 2)
         y = max(0, (self.root.winfo_screenheight() - h) // 2)
         self.root.geometry(f"{w}x{h}+{x}+{y}")
 

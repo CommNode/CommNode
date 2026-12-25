@@ -31,6 +31,7 @@ class Server_GUI:
         db.set_session_manager(self.manager)
 
         self.root = ctk.CTk()
+        theme.register_root(self.root)
         self.root.title(f"{theme.APP_NAME} {theme.APP_VERSION} — Dashboard Amministratore")
         self.root.geometry("1100x760")
         self.root.minsize(940, 640)

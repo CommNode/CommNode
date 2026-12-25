@@ -352,6 +352,7 @@ class UIDispatcher:
         self._interval_ms = interval_ms
         self._queue: "queue.Queue[tuple]" = queue.Queue()
         self._running = True
+        self._after_id = None
         self._poll()
 
     def post(self, func: Callable, *args, **kwargs) -> None:
@@ -359,6 +360,7 @@ class UIDispatcher:
             self._queue.put((func, args, kwargs))
 
     def _poll(self) -> None:
+        self._after_id = None
         if not self._running:
             return
         while True:
@@ -371,12 +373,18 @@ class UIDispatcher:
             except Exception as exc:
                 logger.warning("Errore nella callback UI: %s", exc)
         try:
-            self._root.after(self._interval_ms, self._poll)
+            self._after_id = self._root.after(self._interval_ms, self._poll)
         except Exception:
             self._running = False
 
     def stop(self) -> None:
         self._running = False
+        if self._after_id is not None:
+            try:
+                self._root.after_cancel(self._after_id)
+            except Exception:
+                pass
+            self._after_id = None
 
 
 # Backward-compatible helper (kept for older widgets importing style.py).

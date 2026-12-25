@@ -24,6 +24,7 @@ class Client_GUI:
         self._closing = False
 
         self.root = ctk.CTk()
+        theme.register_root(self.root)
         self.root.title(f"{theme.APP_NAME} {theme.APP_VERSION} — Chat cifrato")
         self.root.geometry("900x680")
         self.root.minsize(760, 560)
