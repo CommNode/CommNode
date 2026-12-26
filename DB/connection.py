@@ -543,6 +543,7 @@ def elimina_utente(
                     "successo": False,
                     "messaggio": "Impossibile eliminare l'unico amministratore del sistema!",
                 }
+        conn.execute("UPDATE log_accessi SET utente_id = NULL WHERE utente_id = ?", (utente_id,))
         cursor = conn.execute("DELETE FROM utente WHERE id_utente = ?", (utente_id,))
         if cursor.rowcount == 0:
             return {"successo": False, "messaggio": "Eliminazione non riuscita."}
