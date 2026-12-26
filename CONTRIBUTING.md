@@ -16,7 +16,11 @@ Thank you for considering contributing to CommNode! This project is built with c
 ```bash
 git checkout release/1.0.0
 python -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
+```
+
+Activate the environment (`source .venv/bin/activate` on macOS/Linux, `.venv\Scripts\Activate.ps1` in Windows PowerShell or `.venv\Scripts\activate.bat` in CMD), then:
+
+```bash
 pip install -r requirements.txt
 python main.py
 ```
@@ -27,7 +31,7 @@ Run all tests before and after your changes:
 python -m unittest discover -s test -p 'test_*.py' -v
 ```
 
-Tests use temporary SQLite databases and Ed25519 identity keys via `COMMNODE_DB_PATH` and `COMMNODE_SERVER_KEY_PATH`; they never touch your real data. On Linux, GUI tests need a display (`DISPLAY=:0` or Xvfb).
+Tests use temporary SQLite databases and Ed25519 identity keys via `COMMNODE_DB_PATH` and `COMMNODE_SERVER_KEY_PATH`; they never touch your real data. GUI tests need an interactive desktop session on Windows/macOS and a display (`DISPLAY=:0` or Xvfb) on Linux.
 
 ## Project Layers
 
@@ -54,7 +58,7 @@ When adding a message type or changing a payload, update `Core/protocol.py`, bot
 
 ## Pull Request Checklist
 
-- [ ] All 81+ tests pass locally
+- [ ] All 93+ tests pass locally
 - [ ] New code has tests and type hints
 - [ ] Protocol/docs updated if wire format changed
 - [ ] No secrets, databases or keys committed

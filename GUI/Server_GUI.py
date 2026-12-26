@@ -31,6 +31,7 @@ class Server_GUI:
         db.set_session_manager(self.manager)
 
         self.root = ctk.CTk()
+        theme.register_root(self.root)
         self.root.title(f"{theme.APP_NAME} {theme.APP_VERSION} — Dashboard Amministratore")
         self.root.geometry("1100x760")
         self.root.minsize(940, 640)
@@ -72,7 +73,7 @@ class Server_GUI:
             text_color=p["primary"], anchor="w",
         ).pack(side="left", padx=(theme.PAD_LG, 18))
         ctk.CTkLabel(
-            header, text=f"👤 {self.username}  ·  ADMIN", font=theme.font(12, "bold"),
+            header, text=f"● {self.username}  ·  ADMIN", font=theme.font(12, "bold"),
             text_color=p["text"],
         ).pack(side="left")
         self.badge_server = widgets.StatusBadge(header, "Server fermo")
@@ -359,7 +360,7 @@ class Server_GUI:
         for client in info:
             ctk.CTkLabel(
                 self.lista_client,
-                text=f"👤 {client['username']}  ·  {client['ip']}:{client['port']}",
+                text=f"● {client['username']}  ·  {client['ip']}:{client['port']}",
                 font=theme.font(11), text_color=p["text"], anchor="w",
             ).pack(fill="x", padx=10, pady=4)
 

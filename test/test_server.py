@@ -159,6 +159,24 @@ class TestServer(unittest.TestCase):
             sock_a.close()
             sock_b.close()
 
+    def test_udp_socket_binds_ipv4_any_address(self):
+        self.assertIsNotNone(self.server.udp_sock)
+        self.assertEqual(self.server.udp_sock.family, socket.AF_INET)
+        self.assertEqual(self.server.udp_sock.getsockname()[0], "0.0.0.0")
+        self.assertEqual(self.server.udp_sock.getsockname()[1], self.server.discovery_port)
+
+    def test_udp_reuseaddr_only_on_linux(self):
+        from unittest import mock
+        from Server import Server as server_module
+
+        for platform, expected in (("linux", True), ("darwin", False), ("win32", False)):
+            with self.subTest(platform=platform), \
+                 mock.patch.object(server_module.sys, "platform", platform):
+                sock = mock.Mock()
+                self.server._configure_udp_socket(sock)
+                sock.bind.assert_called_once_with(("0.0.0.0", self.server.discovery_port))
+                self.assertEqual(sock.setsockopt.called, expected)
+
     def test_udp_discovery_returns_json_with_fingerprint(self):
         udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         udp.settimeout(2)

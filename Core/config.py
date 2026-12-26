@@ -14,20 +14,40 @@ VERSION = "1.0.0"
 PROTOCOL_VERSION = 1
 
 APP_NAME = "CommNode"
+DATA_DIRNAME = "CommNode"
 DISCOVER_MAGIC = b"COMMNODE_DISCOVER_V1"
 
 # --- Directories and files -------------------------------------------------
 
 if getattr(sys, "frozen", False):
-    # PyInstaller / compiled executable: keep persistent data beside the binary.
+    # PyInstaller / compiled executable: executable directory (not used as the
+    # default data dir on Windows/macOS, where it may be read-only).
     BASE_DIR = Path(sys.executable).resolve().parent
 else:
     BASE_DIR = Path(__file__).resolve().parent.parent
 
 
+def get_default_data_dir() -> Path:
+    """Return the OS-appropriate default directory for persistent data.
+
+    * Windows: ``%LOCALAPPDATA%\\CommNode`` (or ``~/AppData/Local/CommNode``)
+    * macOS: ``~/Library/Application Support/CommNode``
+    * Linux / other Unix: ``BASE_DIR/DB`` (preserves 0.0.x/1.0.0 layouts and
+      Docker deployments that set ``COMMNODE_DATA_DIR`` explicitly)
+    """
+    if sys.platform == "win32":
+        local_appdata = os.getenv("LOCALAPPDATA")
+        base = Path(local_appdata) if local_appdata else Path.home() / "AppData" / "Local"
+        return base / DATA_DIRNAME
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / DATA_DIRNAME
+    return BASE_DIR / "DB"
+
+
 def get_data_dir() -> Path:
     """Directory containing persistent application data (DB, identity key)."""
-    return Path(os.getenv("COMMNODE_DATA_DIR", BASE_DIR / "DB")).expanduser()
+    override = os.getenv("COMMNODE_DATA_DIR")
+    return Path(override).expanduser() if override else get_default_data_dir()
 
 
 def get_db_path() -> Path:

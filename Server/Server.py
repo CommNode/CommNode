@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import socket
 import struct
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -107,6 +108,8 @@ class Server:
         self._closed = False
         try:
             self.server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            # SO_REUSEADDR works on Windows/macOS/Linux and lets the dashboard
+            # restart the listener without waiting for TIME_WAIT to expire.
             self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             self.server.bind((self.ip, self.port))
             self.server.listen()
@@ -121,12 +124,20 @@ class Server:
             f"(fingerprint {self.identity.short_fingerprint})"
         )
 
+    def _configure_udp_socket(self, sock: socket.socket) -> None:
+        """Bind the IPv4 discovery socket with OS-appropriate reuse semantics."""
+        # On Windows and macOS SO_REUSEADDR on UDP lets a second process share
+        # the discovery port and split probes; leave it exclusive there (UDP
+        # has no TIME_WAIT, so rebinding after shutdown is immediate).
+        if sys.platform.startswith("linux"):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("0.0.0.0", self.discovery_port))
+        sock.settimeout(1.0)
+
     def avvia_ricerca_udp(self) -> None:
         """Answer LAN discovery probes with a JSON reply containing our fingerprint."""
         self.udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.udp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.udp_sock.bind(("", self.discovery_port))
-        self.udp_sock.settimeout(1.0)
+        self._configure_udp_socket(self.udp_sock)
         sock = self.udp_sock
 
         def listener() -> None:

@@ -2,7 +2,9 @@
 
 import threading
 import time
+import tkinter as tk
 import unittest
+from unittest import mock
 
 import customtkinter as ctk
 
@@ -14,6 +16,34 @@ class TestDesignSystem(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         theme.apply_appearance("dark")
+
+    def test_native_fonts_per_platform(self):
+        with mock.patch.object(theme.sys, "platform", "win32"):
+            self.assertEqual(theme._detect_fonts(), ("Segoe UI", "Consolas"))
+        with mock.patch.object(theme.sys, "platform", "darwin"):
+            self.assertEqual(theme._detect_fonts(), ("Helvetica", "Menlo"))
+        with mock.patch.object(theme.sys, "platform", "linux"):
+            self.assertEqual(theme._detect_fonts(), ("DejaVu Sans", "DejaVu Sans Mono"))
+
+    def test_font_works_after_first_root_is_destroyed(self):
+        first, second = ctk.CTk(), ctk.CTk()
+        try:
+            theme.register_root(first)
+            theme.register_root(second)
+            first.destroy()
+            self.assertIsNotNone(theme.font(11))
+        finally:
+            try:
+                second.destroy()
+            except tk.TclError:
+                pass
+            theme._ensure_default_root()
+
+    def test_windows_dpi_helper_is_noop_on_other_platforms(self):
+        with mock.patch.object(theme.sys, "platform", "linux"), \
+             mock.patch.object(theme, "ctypes") as ctypes_mod:
+            theme._enable_windows_dpi_awareness()
+            ctypes_mod.windll.shcore.SetProcessDpiAwareness.assert_not_called()
 
     def test_palettes_are_complete_and_distinct(self):
         keys = set(theme.PALETTE_DARK)

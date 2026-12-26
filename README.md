@@ -118,7 +118,7 @@ CommNode/
 │       ├── theme.py               # Palettes, typography, tokens
 │       ├── widgets.py             # Cards, buttons, entries, bubbles, UI dispatcher
 │       └── style.py               # Compatibility aliases
-├── test/                          # unittest suite (81 tests)
+├── test/                          # unittest suite (93 tests)
 ├── docs/
 │   └── PROTOCOL.md                # Wire protocol specification
 ├── main.py                        # Official entry point
@@ -148,16 +148,17 @@ CommNode/
 | Key exchange | Ephemeral X25519 + HKDF-SHA256 |
 | Identity | Ed25519 signature, SHA-256 colon-separated fingerprint |
 | Sessions | HMAC-SHA256 signed tokens, 8-hour default TTL, channel-bound |
-| Database | SQLite with WAL mode and `0600` permissions on Unix |
+| Database | SQLite with WAL mode and `0600` permissions on Unix (NTFS user-profile ACLs on Windows) |
+| Platforms | Windows 10/11, macOS 12+, Linux (Python 3.10+) |
 | Dependencies | `argon2-cffi`, `cryptography`, `customtkinter` |
 
 ## Getting Started
 
 ### Prerequisites
 
-- Python 3.10 or newer
-- Tkinter runtime (bundled with Python on Windows/macOS; on Linux install `python3-tk`)
-- A graphical display (X11/Wayland on Linux)
+- Python 3.10 or newer on **Windows 10/11**, **macOS 12+** or **Linux**
+- Tkinter runtime (bundled with the official Python installer on Windows and with python.org / Homebrew builds on macOS; on Linux install `python3-tk`)
+- A graphical desktop session (X11/Wayland on Linux; an active user session on Windows/macOS)
 
 ```bash
 # Debian / Ubuntu
@@ -165,6 +166,9 @@ sudo apt install python3-tk
 
 # Fedora
 sudo dnf install python3-tkinter
+
+# macOS (if Tkinter is missing)
+brew install python-tk
 ```
 
 ### Installation
@@ -174,8 +178,24 @@ git clone https://github.com/ciprianos-oss/CommNode.git
 cd CommNode
 
 python -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
+```
 
+Activate the virtual environment for your shell:
+
+```bash
+# macOS / Linux (bash, zsh)
+source .venv/bin/activate
+
+# Windows PowerShell
+.venv\Scripts\Activate.ps1
+
+# Windows Command Prompt
+.venv\Scripts\activate.bat
+```
+
+Then install the dependencies:
+
+```bash
 pip install -r requirements.txt
 ```
 
@@ -187,7 +207,7 @@ All settings can be overridden through environment variables:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `COMMNODE_DATA_DIR` | `./DB` | Directory for the database and identity key |
+| `COMMNODE_DATA_DIR` | OS-specific (see below) | Directory for the database and identity key |
 | `COMMNODE_DB_PATH` | `<data_dir>/Dati_Accesso.sqlite` | Explicit SQLite file path |
 | `COMMNODE_SERVER_KEY_PATH` | `<data_dir>/server_identity.key` | Explicit Ed25519 identity key path |
 | `COMMNODE_TCP_PORT` | `5000` | TCP chat port |
@@ -199,6 +219,18 @@ All settings can be overridden through environment variables:
 | `COMMNODE_LOGIN_LOCKOUT` | `900` | Lockout duration in seconds |
 | `COMMNODE_SESSION_TTL` | `28800` | Session token lifetime in seconds |
 | `COMMNODE_APPEARANCE` | `dark` | Initial appearance (`dark`, `light`, `system`) |
+
+### Default data directory by platform
+
+Persistent data (SQLite database and server identity key) is written outside the application directory on Windows and macOS so that installed or read-only locations never break first launch:
+
+| Platform | Default `COMMNODE_DATA_DIR` |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\CommNode` (e.g. `C:\Users\<you>\AppData\Local\CommNode`) |
+| macOS | `~/Library/Application Support/CommNode` |
+| Linux / Docker | `./DB` (or `COMMNODE_DATA_DIR` set by the container) |
+
+Set `COMMNODE_DATA_DIR`, `COMMNODE_DB_PATH` or `COMMNODE_SERVER_KEY_PATH` to override this location (useful for backups or shared deployments). On Unix the database and identity key are created with `0600` permissions; on Windows they inherit the ACLs of the user profile directory.
 
 ## Usage
 
@@ -213,6 +245,14 @@ python main.py
    - **Administrator dashboard** (`admin`): start/stop the encrypted server, view live events and connected clients, search/ban/unban/delete users, inspect access logs and audit events.
    - **Encrypted chat** (`client`): connect automatically via LAN discovery or enter the server IP manually, confirm the server fingerprint on first use, and exchange encrypted JSON messages.
 3. Use **Esci dall'account** to log out and return to the login screen.
+
+### Firewall notes (Windows / macOS)
+
+The server listens on **TCP 5000** (encrypted chat) and **UDP 5001** (LAN discovery). If clients cannot discover or connect to the server:
+
+- **Windows**: allow `python.exe` (or the packaged `CommNode.exe`) through **Windows Defender Firewall** for Private networks, or open inbound TCP 5000 and UDP 5001.
+- **macOS**: in **System Settings → Network → Firewall**, allow incoming connections for the Python/CommNode application (or run behind a LAN firewall that permits those ports).
+- On all platforms, set `COMMNODE_BIND_IP` / `COMMNODE_TCP_PORT` / `COMMNODE_DISCOVERY_PORT` if the defaults conflict with other services, and enter the server IP manually in the chat window if UDP broadcast is blocked by the network.
 
 ### First-run identity verification
 
@@ -251,11 +291,11 @@ Run the complete suite (unit + loopback integration + GUI functional + end-to-en
 python -m unittest discover -s test -p 'test_*.py' -v
 ```
 
-The suite uses temporary databases and identity keys, so it never touches your real data. On Linux, GUI tests require an available `DISPLAY` (they use the real CustomTkinter widgets headlessly where possible).
+The suite uses temporary databases and identity keys, so it never touches your real data. GUI tests instantiate real CustomTkinter widgets and therefore need an interactive desktop session on Windows/macOS, or an available `DISPLAY` (or Xvfb) on Linux.
 
 ## Upgrading from 0.0.4
 
-1. Back up `DB/Dati_Accesso.sqlite` before starting 1.0.0.
+1. Back up your existing SQLite database (`DB/Dati_Accesso.sqlite` on Linux, or the database in your `COMMNODE_DATA_DIR` on Windows/macOS) before starting 1.0.0.
 2. Launch `python main.py`; the schema is migrated automatically to v1, adding ban state, lockout counters, audit events and metadata.
 3. Existing PBKDF2 password hashes continue to work and are re-hashed with Argon2id on each user's next successful login.
 4. Generate out-of-band verification of the new server fingerprint (`DB/server_identity.key`) with your users.

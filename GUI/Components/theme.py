@@ -6,7 +6,11 @@ dark appearance modes so every window looks like a single cohesive product.
 
 from __future__ import annotations
 
+import ctypes
 import os
+import sys
+import tkinter as tk
+import weakref
 from typing import Dict
 
 import customtkinter as ctk
@@ -16,9 +20,68 @@ from Core import config
 APP_NAME = config.APP_NAME
 APP_VERSION = config.VERSION
 
+
+def _detect_fonts() -> tuple[str, str]:
+    """Pick native UI/monospace font families available on each OS."""
+    if sys.platform == "win32":
+        return "Segoe UI", "Consolas"
+    if sys.platform == "darwin":
+        return "Helvetica", "Menlo"
+    return "DejaVu Sans", "DejaVu Sans Mono"
+
+
 # Chosen without requiring a live Tk root at import time.
-FONT_FAMILY = "Segoe UI" if os.name == "nt" else "DejaVu Sans"
-FONT_MONO = "Consolas" if os.name == "nt" else "DejaVu Sans Mono"
+FONT_FAMILY, FONT_MONO = _detect_fonts()
+
+_LIVE_ROOTS: "weakref.WeakSet[tk.Misc]" = weakref.WeakSet()
+
+
+def _is_live_root(root) -> bool:
+    """Return True when ``root`` still owns a live Tk application."""
+    try:
+        return str(root.tk.call("winfo", "exists", ".")) == "1"
+    except (AttributeError, tk.TclError):
+        return False
+
+
+def register_root(root) -> None:
+    """Track a live Tk root so font creation survives window transitions.
+
+    Tkinter assigns ``_default_root`` only to the first root created in a
+    process and clears it when that root is destroyed. When another CTk root
+    is still alive, ``CTkFont`` would otherwise fail on every platform with
+    ``RuntimeError: Too early to use font: no default root window``.
+    """
+    if root is None or not _is_live_root(root):
+        return
+    _LIVE_ROOTS.add(root)
+    if not _is_live_root(tk._default_root):
+        tk._default_root = root
+
+
+def _ensure_default_root() -> None:
+    """Restore ``tkinter._default_root`` to any still-living Tk root."""
+    if _is_live_root(tk._default_root):
+        return
+    tk._default_root = None
+    for candidate in reversed(list(_LIVE_ROOTS)):
+        if _is_live_root(candidate):
+            tk._default_root = candidate
+            return
+        _LIVE_ROOTS.discard(candidate)
+
+
+def _enable_windows_dpi_awareness() -> None:
+    """Avoid blurry widgets and scaled geometry on high-DPI Windows displays."""
+    if sys.platform != "win32":
+        return
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except (AttributeError, OSError):
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except (AttributeError, OSError):
+            pass
 
 RADIUS_CARD = 16
 RADIUS_INPUT = 10
@@ -93,6 +156,7 @@ def get_palette(mode: str | None = None) -> Dict[str, str]:
 
 def apply_appearance(mode: str | None = None) -> str:
     """Configure CustomTkinter appearance once at application startup."""
+    _enable_windows_dpi_awareness()
     chosen = (mode or os.getenv("COMMNODE_APPEARANCE", "dark")).lower()
     if chosen not in ("dark", "light", "system"):
         chosen = "dark"
@@ -102,6 +166,7 @@ def apply_appearance(mode: str | None = None) -> str:
 
 
 def font(size: int = 13, weight: str = "normal", mono: bool = False) -> ctk.CTkFont:
+    _ensure_default_root()
     return ctk.CTkFont(family=FONT_MONO if mono else FONT_FAMILY, size=size, weight=weight)
 
 

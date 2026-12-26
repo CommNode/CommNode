@@ -6,7 +6,7 @@ New code should import directly from ``GUI.Components.theme`` and
 
 from GUI.Components.theme import (  # noqa: F401
     FONT_FAMILY,
-    FONT_FAMILY_MONO as FONT_MONO_FAMILY,
+    FONT_MONO as FONT_MONO_FAMILY,
     PALETTE_DARK,
     PALETTE_LIGHT,
     RADIUS_CARD,

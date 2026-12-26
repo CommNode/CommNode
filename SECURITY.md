@@ -16,14 +16,14 @@ Versions prior to 1.0.0 used plaintext TCP framing and PBKDF2-only password hash
 - Passwords are hashed with **Argon2id** (`argon2-cffi`), 19 MiB memory, 2 iterations, 1 lane, 32-byte output and a unique 16-byte CSPRNG salt per account (`Core/crypto.py`).
 - Registration enforces a 3–32 character username (alphanumeric, `.`, `_`, `-`, case-insensitive unique) and a 12–256 character password containing uppercase, lowercase, digit and symbol.
 - Legacy 0.0.x `pbkdf2_sha256$100000$salt$hash` records are verified with a constant-time comparison and transparently re-hashed with Argon2id on successful login.
-- Database files are created with `0600` permissions on Unix and SQLite WAL mode.
+- Database files are created with `0600` permissions on Unix (SQLite WAL mode). On Windows, where `os.chmod` only controls the read-only flag, the database and identity key inherit the ACLs of the per-user data directory (`%LOCALAPPDATA%\CommNode`); on macOS they live in `~/Library/Application Support/CommNode` with `0600` permissions.
 
 ### Login, lockouts and audit
 
 - Failed logins produce a single generic message (`Credenziali non valide`) for unknown users, wrong passwords and banned accounts to prevent user enumeration.
 - After `COMMNODE_MAX_LOGIN_ATTEMPTS` (default 5) failures, both the account and the source IP are temporarily locked for `COMMNODE_LOGIN_LOCKOUT` (default 900 s).
 - Every login attempt is recorded in `log_accessi` with timestamp, username, IP, outcome and reason; security-relevant actions (registration, ban, deletion, hash migration) are recorded in `audit_eventi`.
-- Successful login issues a compact HMAC-SHA256 signed **session token** carrying user id, username, role, `jti`, issued-at and expiry (`Core/session.py`). The signing key lives only in `DB/server_identity.key` (0600) together with the server Ed25519 identity.
+- Successful login issues a compact HMAC-SHA256 signed **session token** carrying user id, username, role, `jti`, issued-at and expiry (`Core/session.py`). The signing key lives only in `server_identity.key` inside the active data directory (`0600` on Unix, user-profile ACLs on Windows) together with the server Ed25519 identity.
 
 ### Server identity and channel establishment
 
@@ -44,7 +44,7 @@ Server                                                    Client
   │◄────────────── encrypted auth_ok / error ──────────────┤
 ```
 
-- The server's Ed25519 identity key is generated once in `DB/server_identity.key`. The `hello` message signs `ephemeral_key || nonce` with this key.
+- The server's Ed25519 identity key is generated once in the active data directory (`server_identity.key`; `DB/` on Linux, `%LOCALAPPDATA%\CommNode` on Windows, `~/Library/Application Support/CommNode` on macOS). The `hello` message signs `ephemeral_key || nonce` with this key.
 - The client computes `SHA256(identity_public_key)` as a colon-separated `SHA256:...` fingerprint and **must** trust it before proceeding:
   - pinned via `COMMNODE_SERVER_FINGERPRINT` (recommended for production), or
   - explicitly confirmed by the user via the TOFU modal dialog in `Client_GUI`.
@@ -83,7 +83,7 @@ CommNode 1.0.0 is designed for **trusted local-area networks** (office, home, la
 
 - Discovery datagrams are unauthenticated by design; they only provide candidate IP/port/fingerprint and cannot be trusted as proof of identity.
 - Encryption terminates at the server: the server relay sees chat plaintext in memory. This is **transport encryption, not end-to-end client-to-client encryption**.
-- The server's identity key is stored on disk; anyone with read access to `DB/server_identity.key` can impersonate that server and issue valid tokens. Protect the host and file permissions.
+- The server's identity key is stored on disk; anyone with read access to `server_identity.key` can impersonate that server and issue valid tokens. Protect the host and file/directory permissions.
 - No perfect forward secrecy across server restarts for past captured sessions if the identity key is later compromised; ephemeral X25519 keys protect individual connections against passive collection.
 - There is no per-IP global connection cap or TLS certificate PKI; for internet exposure, place CommNode behind an authenticated tunnel/VPN.
 
