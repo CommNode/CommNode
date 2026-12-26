@@ -26,7 +26,9 @@ class TestServerGUI(unittest.TestCase):
         self._env_patch = mock.patch.dict("os.environ", env)
         self._env_patch.start()
         db.init_db()
-        db.set_session_manager(session_mod.SessionManager(session_mod.ServerIdentity.load_or_create(self.key_path)))
+        db.set_session_manager(
+            session_mod.SessionManager(session_mod.ServerIdentity.load_or_create(self.key_path))
+        )
         db.registra_utente("admin1", "V3ry$tr0ng!Pass", "admin")
         self.session_admin = db.verifica_login("admin1", "V3ry$tr0ng!Pass")
         self.gui = Server_GUI(self.session_admin)
@@ -56,7 +58,8 @@ class TestServerGUI(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         with mock.patch("GUI.Server_GUI.messagebox.askyesno", return_value=True):
             self.gui.toggle_ban("bob", 0)
-        self.assertEqual(db.ottieni_tutti_gli_utenti()[1][2], 1)
+        utenti_map = {u[0]: u[2] for u in db.ottieni_tutti_gli_utenti()}
+        self.assertEqual(utenti_map["bob"], 1)
         self.gui.search_var.set("")
         self.gui.carica_utenti()
         self.assertEqual(len(self.gui.lista_utenti.winfo_children()), 2)
@@ -78,7 +81,7 @@ class TestServerGUI(unittest.TestCase):
         self.assertEqual(self.gui.lbl_kpi_admin.cget("text"), "2 / 2")
         with mock.patch("GUI.Server_GUI.messagebox.askyesno", return_value=True):
             self.gui.toggle_ban("admin2", 0)
-        self.assertEqual(db.imposta_ban("admin2", 1, "127.0.0.1")["successo"], False)
+        self.assertFalse(db.imposta_ban("admin2", 1, "127.0.0.1")["successo"])
 
     def test_logout_requires_confirmation(self):
         with mock.patch("GUI.Server_GUI.messagebox.askyesno", return_value=False):

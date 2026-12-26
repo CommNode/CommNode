@@ -1,15 +1,14 @@
 """Functional tests for the CustomTkinter authentication screens."""
 
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from Core import session as session_mod
 from DB import connection as db
-from GUI.Components import theme
 from GUI.Auth_GUI import AuthApp
+from GUI.Components import theme
 
 
 class TestAuthApp(unittest.TestCase):
@@ -27,14 +26,16 @@ class TestAuthApp(unittest.TestCase):
         self._env_patch = mock.patch.dict("os.environ", env)
         self._env_patch.start()
         db.init_db()
-        db.set_session_manager(session_mod.SessionManager(session_mod.ServerIdentity.load_or_create(self.key_path)))
+        db.set_session_manager(
+            session_mod.SessionManager(session_mod.ServerIdentity.load_or_create(self.key_path))
+        )
         db.registra_utente("admin1", "V3ry$tr0ng!Pass", "admin")
         db.registra_utente("alice", "V3ry$tr0ng!Pass", "client")
         self.app = AuthApp()
 
     def tearDown(self):
         try:
-            self.app.root.destroy()
+            self.app._safe_destroy()
         except Exception:
             pass
         db.set_session_manager(None)

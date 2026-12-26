@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from Core import config, crypto, session
+from Core import crypto, session
 
 
 class TestServerIdentity(unittest.TestCase):
@@ -22,14 +22,11 @@ class TestServerIdentity(unittest.TestCase):
                 self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
 
     def test_chmod_is_skipped_on_windows(self):
-        fake_os = mock.Mock(wraps=os)
-        fake_os.name = "nt"
-        for flag in ("O_WRONLY", "O_CREAT", "O_EXCL"):
-            setattr(fake_os, flag, getattr(os, flag))
         with tempfile.TemporaryDirectory() as tmp, \
-             mock.patch.object(session, "os", fake_os):
+             mock.patch("os.name", "nt"), \
+             mock.patch("os.chmod") as mocked_chmod:
             session.ServerIdentity.load_or_create(Path(tmp) / "identity.key")
-            fake_os.chmod.assert_not_called()
+            mocked_chmod.assert_not_called()
 
     def test_corrupted_key_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -58,14 +55,17 @@ class TestSessionManager(unittest.TestCase):
 
     def test_issue_and_verify(self):
         issued = self.manager.issue(7, "alice", "client")
-        payload = self.manager.verify(issued["token"])
+        token = str(issued["token"])
+        payload = self.manager.verify(token)
+        self.assertIsNotNone(payload)
+        assert payload is not None
         self.assertEqual(payload["uid"], 7)
         self.assertEqual(payload["u"], "alice")
         self.assertEqual(payload["r"], "client")
-        self.assertGreater(payload["exp"], int(time.time()))
+        self.assertGreater(int(payload["exp"]), int(time.time()))
 
     def test_tampered_token_rejected(self):
-        token = self.manager.issue(7, "alice", "client")["token"]
+        token = str(self.manager.issue(7, "alice", "client")["token"])
         body, sig = token.split(".")
         self.assertIsNone(self.manager.verify(body[:-1] + "x" + "." + sig))
         self.assertIsNone(self.manager.verify("garbage"))
@@ -73,15 +73,15 @@ class TestSessionManager(unittest.TestCase):
 
     def test_expired_token_rejected(self):
         expired = session.SessionManager(self.ident, ttl_seconds=-10).issue(7, "alice", "client")
-        self.assertIsNone(self.manager.verify(expired["token"]))
+        self.assertIsNone(self.manager.verify(str(expired["token"])))
 
     def test_revocation(self):
-        token = self.manager.issue(7, "alice", "client")["token"]
+        token = str(self.manager.issue(7, "alice", "client")["token"])
         self.manager.revoke(token)
         self.assertIsNone(self.manager.verify(token))
 
     def test_channel_proof_binds_transcript(self):
-        token = self.manager.issue(7, "alice", "client")["token"]
+        token = str(self.manager.issue(7, "alice", "client")["token"])
         t1 = b"transcript-one"
         t2 = b"transcript-two"
         p1 = self.manager.channel_proof(token, t1)

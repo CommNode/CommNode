@@ -41,9 +41,9 @@ class TestDesignSystem(unittest.TestCase):
 
     def test_windows_dpi_helper_is_noop_on_other_platforms(self):
         with mock.patch.object(theme.sys, "platform", "linux"), \
-             mock.patch.object(theme, "ctypes") as ctypes_mod:
+             mock.patch("ctypes.windll", create=True) as windll_mod:
             theme._enable_windows_dpi_awareness()
-            ctypes_mod.windll.shcore.SetProcessDpiAwareness.assert_not_called()
+            windll_mod.shcore.SetProcessDpiAwareness.assert_not_called()
 
     def test_palettes_are_complete_and_distinct(self):
         keys = set(theme.PALETTE_DARK)

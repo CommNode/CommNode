@@ -1,8 +1,6 @@
 """Tests for the JSON envelope codec, validation and framed channel."""
 
-import json
 import socket
-import threading
 import unittest
 
 from Core import config, crypto, protocol

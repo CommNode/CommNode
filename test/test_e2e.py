@@ -4,6 +4,7 @@ import socket
 import tempfile
 import threading
 import time
+import tkinter as tk
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -69,18 +70,25 @@ class TestEndToEnd(unittest.TestCase):
         self.port = self.server.server.getsockname()[1]
         self.accept_thread = threading.Thread(target=self.server.client_connection, daemon=True)
         self.accept_thread.start()
-        self.gui_roots: list = []
+        self.gui_closers: list = []
         self.clients: list[Client] = []
 
     def tearDown(self):
         for client in self.clients:
-            client.disconnect()
-        for root in self.gui_roots:
             try:
-                root.destroy()
+                client.disconnect()
             except Exception:
                 pass
-        self.server.close_server()
+        for closer in reversed(self.gui_closers):
+            try:
+                closer()
+            except Exception:
+                pass
+        if self.server is not None:
+            try:
+                self.server.close_server()
+            except Exception:
+                pass
         if self.accept_thread and self.accept_thread.is_alive():
             self.accept_thread.join(timeout=2)
         db.set_session_manager(None)
@@ -121,7 +129,6 @@ class TestEndToEnd(unittest.TestCase):
             for m in received["alice"]
         )))
 
-        # A newly banned user cannot establish a new encrypted session.
         self.assertTrue(db.imposta_ban("bob", 1, "127.0.0.1")["successo"])
         revoked = self._client("bob")
         with self.assertRaises(AuthenticationError):
@@ -133,43 +140,36 @@ class TestEndToEnd(unittest.TestCase):
         self.assertTrue({"registrazione", "login", "ban"}.issubset(eventi))
 
     def test_gui_stack_from_auth_to_chat_and_dashboard(self):
-        # Authenticate through the real AuthApp login screen.
         auth = AuthApp()
-        self.gui_roots.append(auth.root)
+        self.gui_closers.append(auth._safe_destroy)
         auth.mostra_schermata_login()
         auth.login_user.set("alice")
         auth.login_pass.set(self.password)
-        # AuthApp schedules a delayed root.destroy() after login; postpone it so
-        # pumping Tk events for the other windows does not clear _default_root.
         original_destroy = auth.root.destroy
         auth.root.destroy = lambda: None
         auth.esegui_login()
         auth.root.destroy = original_destroy
         session_alice = auth.session
         self.assertIsNotNone(session_alice)
+        assert session_alice is not None
         self.assertEqual(session_alice["role"], "client")
 
         admin_session = db.verifica_login("admin1", self.password)
         dashboard = Server_GUI(admin_session)
-        self.gui_roots.append(dashboard.root)
+        self.gui_closers.append(dashboard.chiudi_finestra)
 
-        # Bind the GUI-managed server to ephemeral ports so tests never collide.
         with mock.patch.object(config, "TCP_PORT", self.port), \
              mock.patch.object(config, "DISCOVERY_PORT", self.server.discovery_port):
-            # Stop the fixture server first so the dashboard can take the ports.
             self.server.close_server()
             self.accept_thread.join(timeout=2)
             self.accept_thread = None
-            # Point the fixture object to the dashboard's live server.
             dashboard.toggle_server()
             self.assertTrue(dashboard.server_in_esecuzione)
             self.server = dashboard.server
 
             gui_alice = Client_GUI(session_alice)
             gui_bob = Client_GUI(db.verifica_login("bob", self.password))
-            self.gui_roots.extend([gui_alice.root, gui_bob.root])
-            # Pumping auth.root would execute its delayed auto-destroy and clear
-            # Tkinter's default root while other CTk windows are still alive.
+            self.gui_closers.extend([gui_alice.on_closing, gui_bob.on_closing])
             roots = (dashboard.root, gui_alice.root, gui_bob.root)
             for gui in (gui_alice, gui_bob):
                 gui.client.expected_fingerprint = self.identity.fingerprint
@@ -197,9 +197,6 @@ class TestEndToEnd(unittest.TestCase):
 
     @staticmethod
     def _pump(roots, predicate, timeout: float = 4.0) -> bool:
-        """Run scheduled Tk callbacks on the main thread until ``predicate`` holds."""
-        import tkinter as tk
-
         deadline = time.time() + timeout
         while time.time() < deadline:
             for root in roots:

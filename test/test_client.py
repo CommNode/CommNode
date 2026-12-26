@@ -53,7 +53,10 @@ class TestClient(unittest.TestCase):
 
     def tearDown(self):
         for client in self.clients:
-            client.disconnect()
+            try:
+                client.disconnect()
+            except Exception:
+                pass
         self.server.close_server()
         self.accept_thread.join(timeout=2)
         db.set_session_manager(None)
@@ -91,6 +94,7 @@ class TestClient(unittest.TestCase):
 
         self.assertTrue(client_a.send_chat("Messaggio cifrato 🔐"))
         deadline = time.time() + 3
+        chats = []
         while time.time() < deadline:
             chats = [m for m in messages_b if m["type"] == "chat"]
             if chats:
