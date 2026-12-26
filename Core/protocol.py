@@ -2,8 +2,8 @@
 
 CommNode 1.0.0 exchanges **JSON objects** (not JSON files) over TCP/UDP.
 Every frame is a 4-byte big-endian length followed by either:
-  * a UTF-8 JSON document during the unauthenticated handshake, or
-  * an AES-256-GCM encrypted UTF-8 JSON document afterwards.
+- a UTF-8 JSON document during the unauthenticated handshake, or
+- an AES-256-GCM encrypted UTF-8 JSON document afterwards.
 
 Duplicate JSON keys, oversized frames, unknown message types, protocol version
 mismatches and non-finite numbers are rejected.
@@ -90,7 +90,7 @@ def encode_json(message: Dict[str, Any]) -> bytes:
 
 
 def validate_message(obj: Any) -> Dict[str, Any]:
-    """Validate the structure and a few critical payload fields of a JSON envelope."""
+    """Validate the structure and critical payload fields of a JSON envelope."""
     if not isinstance(obj, dict):
         raise ProtocolError("Il frame JSON deve essere un oggetto", "bad_json")
     if obj.get("v") != config.PROTOCOL_VERSION:
@@ -100,7 +100,8 @@ def validate_message(obj: Any) -> Dict[str, Any]:
         raise ProtocolError(f"Tipo di messaggio sconosciuto: {msg_type!r}", "bad_type")
     if not isinstance(obj.get("id"), str) or not (1 <= len(obj["id"]) <= MAX_ID_LEN):
         raise ProtocolError("Identificativo messaggio non valido", "bad_id")
-    if not isinstance(obj.get("ts"), (int, float)) or isinstance(obj.get("ts"), bool):
+    ts = obj.get("ts")
+    if not isinstance(ts, (int, float)) or isinstance(ts, bool):
         raise ProtocolError("Timestamp non valido", "bad_timestamp")
     data = obj.get("data")
     if not isinstance(data, dict):
@@ -108,10 +109,13 @@ def validate_message(obj: Any) -> Dict[str, Any]:
 
     if msg_type == "chat":
         data["text"] = sanitize_chat_text(data.get("text"))
-        if not isinstance(data.get("sender"), str) or len(data["sender"]) > MAX_NAME_LEN:
+        sender = data.get("sender")
+        if not isinstance(sender, str) or not sender.strip() or len(sender.strip()) > MAX_NAME_LEN:
             raise ProtocolError("Mittente non valido", "bad_sender")
+        data["sender"] = sender.strip()
     elif msg_type == "error":
-        if not isinstance(data.get("message"), str) or len(data["message"]) > MAX_ERROR_LEN:
+        err_msg = data.get("message")
+        if not isinstance(err_msg, str) or not err_msg.strip() or len(err_msg) > MAX_ERROR_LEN:
             raise ProtocolError("Messaggio di errore non valido", "bad_error")
     return obj
 
@@ -162,12 +166,14 @@ class JSONChannel:
         send_cipher: Optional[DirectionalCipher] = None,
         recv_cipher: Optional[DirectionalCipher] = None,
         aad_context: bytes = b"CommNode-v1",
+        timeout: Optional[float] = None,
     ) -> None:
         self.sock = sock
         self.send_cipher = send_cipher
         self.recv_cipher = recv_cipher
         self.aad_context = aad_context
-        self.sock.settimeout(10.0)
+        effective_timeout = config.get_channel_timeout_seconds() if timeout is None else timeout
+        self.sock.settimeout(effective_timeout)
 
     def upgrade(self, send_cipher: DirectionalCipher, recv_cipher: DirectionalCipher, aad_context: bytes) -> None:
         """Switch the channel from plaintext handshake to encrypted JSON."""
@@ -183,6 +189,8 @@ class JSONChannel:
             raise ProtocolError("Frame troppo grande", "frame_too_large")
         try:
             self.sock.sendall(struct.pack(">I", len(raw)) + raw)
+        except socket.timeout as exc:
+            raise ProtocolError("Timeout durante l'invio del frame", "timeout") from exc
         except OSError as exc:
             raise ProtocolError("Invio del frame fallito", "disconnected") from exc
 

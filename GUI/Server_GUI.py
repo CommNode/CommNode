@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import threading
+from tkinter import messagebox
 from typing import Any, Dict, Optional
 
 import customtkinter as ctk
-from tkinter import messagebox
 
 from Client.Get_IP_Address import get_local_ip
 from Core import config
@@ -45,6 +45,8 @@ class Server_GUI:
 
     def _cancel_all_after(self) -> None:
         try:
+            if not self.root.winfo_exists():
+                return
             for after_id in self.root.tk.call("after", "info"):
                 try:
                     self.root.after_cancel(after_id)
@@ -64,7 +66,6 @@ class Server_GUI:
         p = theme.get_palette()
         self.root.configure(fg_color=p["bg"])
 
-        # --- Header ---
         header = ctk.CTkFrame(self.root, fg_color=p["surface"], corner_radius=0, height=66)
         header.pack(fill="x")
         header.pack_propagate(False)
@@ -88,7 +89,6 @@ class Server_GUI:
         )
         self._theme_btn.pack(side="right", padx=(0, 8))
 
-        # --- KPI cards ---
         kpis = ctk.CTkFrame(self.root, fg_color=p["bg"])
         kpis.pack(fill="x", padx=theme.PAD_LG, pady=(14, 8))
         self.lbl_kpi_utenti = self._kpi_card(kpis, "Utenti registrati", "0")
@@ -97,7 +97,6 @@ class Server_GUI:
         )
         self.lbl_kpi_client = self._kpi_card(kpis, "Client connessi", "0")
 
-        # --- Tabs ---
         self.tabs = ctk.CTkTabview(
             self.root, fg_color=p["surface"], segmented_button_fg_color=p["surface_alt"],
             segmented_button_selected_color=p["primary"],
@@ -170,7 +169,7 @@ class Server_GUI:
         ).pack(anchor="w", pady=(0, 4))
         ctk.CTkLabel(
             control,
-            text=f"TCP {config.TCP_PORT}  ·  UDP discovery {config.DISCOVERY_PORT}  ·  "
+            text=f"TCP {config.get_tcp_port()}  ·  UDP discovery {config.get_discovery_port()}  ·  "
                  f"Impronta: {self.identity.short_fingerprint}",
             font=theme.font(11, mono=True), text_color=p["text_muted"], anchor="w",
         ).pack(anchor="w", pady=(0, 12))
@@ -223,6 +222,8 @@ class Server_GUI:
         self.lista_log.pack(fill="both", expand=True, padx=14, pady=(0, 14))
 
     def _toggle_theme(self) -> None:
+        if self._closing:
+            return
         mode = theme.toggle_appearance()
         self._theme_btn.configure(text="☾" if mode == "dark" else "☀")
         self.root.configure(fg_color=theme.get_palette()["bg"])
@@ -231,8 +232,6 @@ class Server_GUI:
             "Il tema sarà applicato a tutte le finestre al prossimo avvio.",
             kind="info", duration_ms=2200,
         )
-
-    # --- Data loading ------------------------------------------------------
 
     def carica_utenti(self) -> None:
         if self._closing:
@@ -277,6 +276,8 @@ class Server_GUI:
             ).pack(side="left")
 
     def toggle_ban(self, username: str, stato_attuale: int) -> None:
+        if self._closing:
+            return
         nuovo = 0 if stato_attuale else 1
         if messagebox.askyesno(
             "Conferma", f"Vuoi {'sbannare' if nuovo == 0 else 'bannare'} l'utente '{username}'?"
@@ -285,13 +286,17 @@ class Server_GUI:
             kind = "success" if risultato["successo"] else "error"
             widgets.Toast(self.root, "Gestione utente", risultato["messaggio"], kind=kind)
             self.carica_utenti()
+            self.carica_log()
 
     def elimina_utente(self, username: str) -> None:
+        if self._closing:
+            return
         if messagebox.askyesno("Conferma eliminazione", f"Eliminare definitivamente '{username}'?"):
             risultato = db.elimina_utente(username, self.ip_client)
             kind = "success" if risultato["successo"] else "error"
             widgets.Toast(self.root, "Gestione utente", risultato["messaggio"], kind=kind)
             self.carica_utenti()
+            self.carica_log()
 
     def carica_log(self) -> None:
         if self._closing:
@@ -320,8 +325,6 @@ class Server_GUI:
                     row, text=str(testo), font=theme.font(11),
                     text_color=color, width=width, anchor="w",
                 ).pack(side="left", padx=8)
-
-    # --- Server control ----------------------------------------------------
 
     def _ui(self, func, *args, **kwargs) -> None:
         if self._closing:
@@ -364,7 +367,27 @@ class Server_GUI:
                 font=theme.font(11), text_color=p["text"], anchor="w",
             ).pack(fill="x", padx=10, pady=4)
 
+    def _run_accept_loop(self, server: Server) -> None:
+        try:
+            server.client_connection()
+        finally:
+            if not self._closing and self.server is server:
+                self._ui(self._on_server_stopped_unexpectedly)
+
+    def _on_server_stopped_unexpectedly(self) -> None:
+        if self._closing or not self.server_in_esecuzione:
+            return
+        self.server = None
+        self.server_in_esecuzione = False
+        self.badge_server.set("Server fermo", theme.get_palette()["danger"])
+        self.btn_toggle_server.configure(text="Avvia Server")
+        self.btn_toggle_server.set_variant("success")
+        self.lbl_server_info.configure(text="Il server non è in ascolto")
+        self._aggiorna_client()
+
     def toggle_server(self) -> None:
+        if self._closing:
+            return
         if not self.server_in_esecuzione:
             server = Server(
                 identity=self.identity, session_manager=self.manager,
@@ -375,13 +398,14 @@ class Server_GUI:
             except OSError as exc:
                 widgets.Toast(
                     self.root, "Avvio fallito",
-                    f"Porte TCP {config.TCP_PORT} / UDP {config.DISCOVERY_PORT} non disponibili: {exc}",
+                    f"Porte TCP {config.get_tcp_port()} / UDP {config.get_discovery_port()} "
+                    f"non disponibili: {exc}",
                     kind="error", duration_ms=5000,
                 )
                 return
             self.server = server
-            threading.Thread(target=server.client_connection, daemon=True).start()
             self.server_in_esecuzione = True
+            threading.Thread(target=self._run_accept_loop, args=(server,), daemon=True).start()
             p = theme.get_palette()
             self.badge_server.set("Server attivo", p["success"])
             self.btn_toggle_server.configure(text="Arresta Server")
@@ -398,13 +422,13 @@ class Server_GUI:
             self.lbl_server_info.configure(text="Il server non è in ascolto")
             self._aggiorna_client()
 
-    # --- Lifecycle ---------------------------------------------------------
-
     def esci_dall_account(self) -> None:
+        if self._closing:
+            return
         messaggio = "Vuoi uscire dall'account e tornare alla schermata di accesso?"
         if self.server_in_esecuzione:
             messaggio += "\n\nIl server di rete in esecuzione verrà arrestato."
-        if not messagebox.askyesno("Esci dall'account", messaggio):
+        if not messagebox.askyesno("Esci dall'account", messaggio, parent=self.root):
             return
         self.logout_richiesto = True
         self.chiudi_finestra()
@@ -425,7 +449,9 @@ class Server_GUI:
         self.server_in_esecuzione = False
         self._cancel_all_after()
         try:
-            self.root.destroy()
+            if self.root.winfo_exists():
+                self.root.quit()
+                self.root.destroy()
         except Exception:
             pass
 

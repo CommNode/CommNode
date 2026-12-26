@@ -39,8 +39,8 @@ class Client:
         self,
         username: str = "",
         token: str = "",
-        port: int = config.TCP_PORT,
-        discovery_port: int = config.DISCOVERY_PORT,
+        port: Optional[int] = None,
+        discovery_port: Optional[int] = None,
         expected_fingerprint: Optional[str] = None,
         on_fingerprint: Optional[FingerprintHandler] = None,
         on_message: Optional[MessageHandler] = None,
@@ -49,8 +49,8 @@ class Client:
     ) -> None:
         self.username = username
         self.token = token
-        self.port = port
-        self.discovery_port = discovery_port
+        self.port = config.get_tcp_port() if port is None else port
+        self.discovery_port = config.get_discovery_port() if discovery_port is None else discovery_port
         self.expected_fingerprint = expected_fingerprint
         self.on_fingerprint = on_fingerprint
         self.on_message = on_message
@@ -63,6 +63,7 @@ class Client:
         self.client: Optional[socket.socket] = None
         self.channel: Optional[protocol.JSONChannel] = None
         self.connected = False
+        self._lock = threading.Lock()
         self._disconnect_notified = False
         self._listen_thread: Optional[threading.Thread] = None
 
@@ -104,10 +105,12 @@ class Client:
                     if len(data) < 4:
                         continue
                     length = struct.unpack(">I", data[:4])[0]
+                    if length <= 0 or len(data) < 4 + length:
+                        continue
                     reply = protocol.decode_json(data[4:4 + length])
                     if reply["type"] != "discover_reply":
                         continue
-                    fp = reply["data"]["fingerprint"]
+                    fp = reply["data"].get("fingerprint")
                     if isinstance(fp, str) and fp.startswith("SHA256:"):
                         return addr[0], fp
                 except (protocol.ProtocolError, struct.error):
@@ -125,12 +128,13 @@ class Client:
                     "(possibile attacco man-in-the-middle)."
                 )
             return
+        short_fp = crypto.short_fingerprint(identity_pub)
         if self.on_fingerprint is not None:
-            if not self.on_fingerprint(crypto.fingerprint(identity_pub), crypto.short_fingerprint(identity_pub)):
+            if not self.on_fingerprint(learned_fp, short_fp):
                 raise FingerprintError("Identità del server non confermata dall'utente.")
             return
         raise FingerprintError(
-            f"Identità del server non verificata: {crypto.short_fingerprint(identity_pub)}. "
+            f"Identità del server non verificata: {short_fp}. "
             "Conferma l'impronta o imposta COMMNODE_SERVER_FINGERPRINT."
         )
 
@@ -194,17 +198,15 @@ class Client:
 
     def trova_e_connetti(self, ip_manuale: Optional[str] = None) -> Optional[str]:
         """Discover (or use manual IP), verify identity and open the encrypted channel."""
-        self._status("Ricerca del server...")
-        discovered = self._cerca_server()
-        if discovered:
-            self.discovered_fingerprint = discovered[1]
-        if ip_manuale:
+        if ip_manuale and ip_manuale.strip():
             server_ip = ip_manuale.strip()
-        elif discovered:
-            server_ip = discovered[0]
         else:
-            self._status("Server non trovato")
-            return None
+            self._status("Ricerca del server...")
+            discovered = self._cerca_server()
+            if not discovered:
+                self._status("Server non trovato")
+                return None
+            server_ip, self.discovered_fingerprint = discovered
 
         self._status(f"Connessione a {server_ip}:{self.port}...")
         sock = socket.create_connection((server_ip, self.port), timeout=5)
@@ -217,13 +219,16 @@ class Client:
                 pass
             raise
 
-        self.client = sock
-        self.ip_address = server_ip
-        self.connected = True
-        self._disconnect_notified = False
+        with self._lock:
+            self.client = sock
+            self.ip_address = server_ip
+            self.connected = True
+            self._disconnect_notified = False
+            channel = self.channel
+
         self._status("Connesso")
         self._listen_thread = threading.Thread(
-            target=self._listen_server, args=(self.channel,), daemon=True
+            target=self._listen_server, args=(channel,), daemon=True
         )
         self._listen_thread.start()
         return server_ip
@@ -246,11 +251,13 @@ class Client:
             self.disconnect("Connessione chiusa dal server")
 
     def send_chat(self, text: str) -> bool:
-        if not self.connected or self.channel is None:
-            logger.warning("Tentativo di invio senza connessione attiva")
-            return False
+        with self._lock:
+            if not self.connected or self.channel is None:
+                logger.warning("Tentativo di invio senza connessione attiva")
+                return False
+            channel = self.channel
         try:
-            self.channel.send(
+            channel.send(
                 protocol.make_message("chat", sender=self.username, text=text)
             )
             return True
@@ -259,10 +266,15 @@ class Client:
             return False
 
     def disconnect(self, reason: str = "Disconnesso") -> None:
-        was_connected = self.connected
-        self.connected = False
-        old_sock, self.client = self.client, None
-        self.channel = None
+        with self._lock:
+            was_connected = self.connected
+            self.connected = False
+            old_sock, self.client = self.client, None
+            self.channel = None
+            should_notify = was_connected and not self._disconnect_notified
+            if should_notify:
+                self._disconnect_notified = True
+
         if old_sock is not None:
             try:
                 old_sock.shutdown(socket.SHUT_RDWR)
@@ -273,10 +285,8 @@ class Client:
             except OSError:
                 pass
         self._status("Non connesso")
-        if was_connected and not self._disconnect_notified:
-            self._disconnect_notified = True
-            if self.on_disconnect:
-                try:
-                    self.on_disconnect(reason)
-                except Exception:
-                    pass
+        if should_notify and self.on_disconnect:
+            try:
+                self.on_disconnect(reason)
+            except Exception:
+                pass

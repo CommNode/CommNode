@@ -1,14 +1,14 @@
 """Cryptographic primitives for CommNode 1.0.0.
 
 Algorithms (all constant-time where comparison is involved):
-  * Password hashing: Argon2id (PHC string), PBKDF2-HMAC-SHA256 only for
-    verifying/migrating legacy 0.0.x hashes.
-  * Key agreement: X25519 ephemeral ECDH per TCP connection.
-  * Server identity: Ed25519 signatures over the ephemeral public key.
-  * Key derivation: HKDF-SHA256 with a transcript binding both peers.
-  * Data encryption: AES-256-GCM with per-direction sequence numbers as
-    additional authenticated data (AAD) for replay/order protection.
-  * Tokens: HMAC-SHA256 signatures using a key derived from the server key.
+- Password hashing: Argon2id (PHC string), PBKDF2-HMAC-SHA256 only for
+  verifying/migrating legacy 0.0.x hashes.
+- Key agreement: X25519 ephemeral ECDH per TCP connection.
+- Server identity: Ed25519 signatures over the ephemeral public key.
+- Key derivation: HKDF-SHA256 with a transcript binding both peers.
+- Data encryption: AES-256-GCM with per-direction sequence numbers as
+  additional authenticated data (AAD) for replay/order protection.
+- Tokens: HMAC-SHA256 signatures using a key derived from the server key.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ import hmac
 import os
 import re
 import struct
+import threading
 from typing import Tuple
 
 from argon2 import PasswordHasher, Type
@@ -27,8 +28,8 @@ from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519, x25519
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.hashes import SHA256
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from Core import config
 
@@ -50,7 +51,7 @@ _HKDF_CONTEXT = b"CommNode-v1-json-protocol"
 
 
 class CryptoError(Exception):
-    """Raised on cryptographic verification or decryption failure."""
+    """Raised on cryptographic verification, key loading or decryption failure."""
 
 
 # --- Encoding helpers ------------------------------------------------------
@@ -60,7 +61,12 @@ def b64encode(data: bytes) -> str:
 
 
 def b64decode(text: str) -> bytes:
-    return base64.b64decode(text.encode("ascii"), validate=True)
+    if not isinstance(text, str):
+        raise CryptoError("Input Base64 non valido")
+    try:
+        return base64.b64decode(text.encode("ascii"), validate=True)
+    except (UnicodeEncodeError, ValueError) as exc:
+        raise CryptoError("Decodifica Base64 fallita") from exc
 
 
 def constant_time_equal(left: str | bytes, right: str | bytes) -> bool:
@@ -72,23 +78,29 @@ def constant_time_equal(left: str | bytes, right: str | bytes) -> bool:
 
 def secure_random(nbytes: int = 32) -> bytes:
     """Return cryptographically secure random bytes."""
+    if nbytes <= 0:
+        raise CryptoError("Numero di byte casuali non valido")
     return os.urandom(nbytes)
 
 
 # --- Input validation ------------------------------------------------------
 
+def normalize_username(username: str) -> str:
+    return username.strip()
+
+
 def validate_username(username: str) -> Tuple[bool, str]:
     """Validate a username before registration or login."""
     if not isinstance(username, str):
         return False, "Username non valido."
-    username = username.strip()
-    if not (config.USERNAME_MIN_LENGTH <= len(username) <= config.USERNAME_MAX_LENGTH):
+    cleaned = normalize_username(username)
+    if not (config.USERNAME_MIN_LENGTH <= len(cleaned) <= config.USERNAME_MAX_LENGTH):
         return (
             False,
             f"Lo username deve contenere tra {config.USERNAME_MIN_LENGTH} e "
             f"{config.USERNAME_MAX_LENGTH} caratteri.",
         )
-    if not _USERNAME_RE.fullmatch(username):
+    if not _USERNAME_RE.fullmatch(cleaned):
         return False, "Usa solo lettere, cifre, punti, trattini e underscore (inizia e finisce con lettera o cifra)."
     return True, ""
 
@@ -188,7 +200,10 @@ def serialize_ed25519_private(private: ed25519.Ed25519PrivateKey) -> bytes:
 
 
 def load_ed25519_private(raw: bytes) -> ed25519.Ed25519PrivateKey:
-    return ed25519.Ed25519PrivateKey.from_private_bytes(raw)
+    try:
+        return ed25519.Ed25519PrivateKey.from_private_bytes(raw)
+    except (ValueError, TypeError) as exc:
+        raise CryptoError("Chiave privata Ed25519 non valida") from exc
 
 
 def serialize_ed25519_public(public: ed25519.Ed25519PublicKey) -> bytes:
@@ -196,7 +211,10 @@ def serialize_ed25519_public(public: ed25519.Ed25519PublicKey) -> bytes:
 
 
 def load_ed25519_public(raw: bytes) -> ed25519.Ed25519PublicKey:
-    return ed25519.Ed25519PublicKey.from_public_bytes(raw)
+    try:
+        return ed25519.Ed25519PublicKey.from_public_bytes(raw)
+    except (ValueError, TypeError) as exc:
+        raise CryptoError("Chiave pubblica Ed25519 non valida") from exc
 
 
 def sign(private: ed25519.Ed25519PrivateKey, data: bytes) -> bytes:
@@ -220,7 +238,10 @@ def generate_x25519_keypair() -> Tuple[x25519.X25519PrivateKey, bytes]:
 
 
 def load_x25519_public(raw: bytes) -> x25519.X25519PublicKey:
-    return x25519.X25519PublicKey.from_public_bytes(raw)
+    try:
+        return x25519.X25519PublicKey.from_public_bytes(raw)
+    except (ValueError, TypeError) as exc:
+        raise CryptoError("Chiave pubblica X25519 non valida") from exc
 
 
 def derive_directional_keys(
@@ -228,13 +249,11 @@ def derive_directional_keys(
     peer_public_raw: bytes,
     transcript: bytes,
 ) -> Tuple[bytes, bytes]:
-    """Derive independent 256-bit AES keys for the two directions.
-
-    ``transcript`` must contain both ephemeral public keys and both nonces in a
-    canonical order so that an active MitM cannot relay a different handshake.
-    Both peers obtain the same ``(c2s_key, s2c_key)`` pair.
-    """
-    shared = private.exchange(load_x25519_public(peer_public_raw))
+    """Derive independent 256-bit AES keys for the two directions."""
+    try:
+        shared = private.exchange(load_x25519_public(peer_public_raw))
+    except (ValueError, TypeError) as exc:
+        raise CryptoError("Scambio chiavi X25519 fallito") from exc
     hkdf = HKDF(
         algorithm=SHA256(), length=64, salt=transcript, info=_HKDF_CONTEXT
     )
@@ -257,6 +276,8 @@ def derive_channel_ciphers(
 
 def derive_hmac_key(master: bytes, info: bytes) -> bytes:
     """Derive a domain-separated 256-bit HMAC key from a master secret."""
+    if not master:
+        raise CryptoError("Chiave master vuota")
     return HKDF(algorithm=SHA256(), length=32, salt=None, info=_HKDF_CONTEXT + info).derive(master)
 
 
@@ -267,7 +288,7 @@ def hmac_sign(key: bytes, data: bytes) -> str:
 def hmac_verify(key: bytes, data: bytes, signature: str) -> bool:
     try:
         return constant_time_equal(hmac_sign(key, data), signature)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, CryptoError):
         return False
 
 
@@ -285,6 +306,8 @@ def short_fingerprint(public_raw: bytes) -> str:
 
 
 def verify_fingerprint(public_raw: bytes, expected: str) -> bool:
+    if not isinstance(expected, str):
+        return False
     return constant_time_equal(fingerprint(public_raw), expected.strip().upper())
 
 
@@ -305,6 +328,7 @@ class DirectionalCipher:
             raise CryptoError("AES-256-GCM richiede una chiave di 32 byte")
         self._aead = AESGCM(key)
         self._context = aad_context
+        self._lock = threading.Lock()
         self.send_seq = 0
         self.recv_seq = 0
 
@@ -312,24 +336,28 @@ class DirectionalCipher:
         return self._context + b"|" + struct.pack(">Q", seq) + b"|" + extra_aad
 
     def encrypt(self, plaintext: bytes, extra_aad: bytes = b"") -> bytes:
-        if self.send_seq >= self.MAX_SEQUENCE:
-            raise CryptoError("Limite di messaggi della sessione raggiunto")
-        seq = self.send_seq
-        nonce = struct.pack(">Q", seq) + b"\x00\x00\x00\x00"
-        ciphertext = self._aead.encrypt(nonce, plaintext, self._aad(seq, extra_aad))
-        self.send_seq += 1
-        return nonce + ciphertext
+        with self._lock:
+            if self.send_seq >= self.MAX_SEQUENCE:
+                raise CryptoError("Limite di messaggi della sessione raggiunto")
+            seq = self.send_seq
+            nonce = struct.pack(">Q", seq) + b"\x00\x00\x00\x00"
+            ciphertext = self._aead.encrypt(nonce, plaintext, self._aad(seq, extra_aad))
+            self.send_seq += 1
+            return nonce + ciphertext
 
     def decrypt(self, frame: bytes, extra_aad: bytes = b"") -> bytes:
         if len(frame) < 12 + 16:
             raise CryptoError("Frame cifrato troppo corto")
         nonce, ciphertext = frame[:12], frame[12:]
         seq = struct.unpack(">Q", nonce[:8])[0]
-        if nonce[8:] != b"\x00\x00\x00\x00" or seq < self.recv_seq:
-            raise CryptoError("Nonce ripetuto o fuori ordine (possibile replay)")
-        try:
-            plaintext = self._aead.decrypt(nonce, ciphertext, self._aad(seq, extra_aad))
-        except InvalidTag as exc:
-            raise CryptoError("Autenticazione del frame fallita") from exc
-        self.recv_seq = seq + 1
-        return plaintext
+        if nonce[8:] != b"\x00\x00\x00\x00":
+            raise CryptoError("Formato nonce non valido")
+        with self._lock:
+            if seq < self.recv_seq:
+                raise CryptoError("Nonce ripetuto o fuori ordine (possibile replay)")
+            try:
+                plaintext = self._aead.decrypt(nonce, ciphertext, self._aad(seq, extra_aad))
+            except InvalidTag as exc:
+                raise CryptoError("Autenticazione del frame fallita") from exc
+            self.recv_seq = seq + 1
+            return plaintext

@@ -2,10 +2,10 @@
 
 All application data is exchanged as JSON envelopes inside AES-256-GCM frames.
 Connections are established with:
-  1. Ed25519-signed server hello (identity + ephemeral X25519 public key),
-  2. client hello (ephemeral X25519 public key),
-  3. HKDF-SHA256 key derivation bound to the full handshake transcript,
-  4. encrypted JSON ``auth`` with a signed session token and HMAC channel proof.
+1. Ed25519-signed server hello (identity + ephemeral X25519 public key),
+2. client hello (ephemeral X25519 public key),
+3. HKDF-SHA256 key derivation bound to the full handshake transcript,
+4. encrypted JSON ``auth`` with a signed session token and HMAC channel proof.
 
 The client verifies the server identity fingerprint before sending its hello.
 """
@@ -42,19 +42,21 @@ class Server:
 
     def __init__(
         self,
-        ip: str = config.SERVER_BIND_IP,
-        port: int = config.TCP_PORT,
-        discovery_port: int = config.DISCOVERY_PORT,
+        ip: Optional[str] = None,
+        port: Optional[int] = None,
+        discovery_port: Optional[int] = None,
         identity: Optional[session_mod.ServerIdentity] = None,
         session_manager: Optional[session_mod.SessionManager] = None,
-        rate_limit_seconds: float = config.RATE_LIMIT_SECONDS,
+        rate_limit_seconds: Optional[float] = None,
         on_log: Optional[DiscoveryHandler] = None,
         on_client_update: Optional[ClientUpdateHandler] = None,
     ) -> None:
-        self.ip = ip
-        self.port = port
-        self.discovery_port = discovery_port
-        self.rate_limit_seconds = rate_limit_seconds
+        self.ip = config.get_bind_ip() if ip is None else ip
+        self.port = config.get_tcp_port() if port is None else port
+        self.discovery_port = config.get_discovery_port() if discovery_port is None else discovery_port
+        self.rate_limit_seconds = (
+            config.get_rate_limit_seconds() if rate_limit_seconds is None else rate_limit_seconds
+        )
 
         self.identity = identity or session_mod.ServerIdentity.load_or_create()
         self.session_manager = session_manager or session_mod.SessionManager(self.identity)
@@ -103,13 +105,12 @@ class Server:
     # --- Startup / shutdown ------------------------------------------------
 
     def initialize_server(self) -> None:
-        """Open TCP and UDP sockets; raises OSError if a port is in use."""
+        """Initialize DB, open TCP and UDP sockets; raises OSError if a port is in use."""
+        db.init_db()
         self._stop_event.clear()
         self._closed = False
         try:
             self.server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            # SO_REUSEADDR works on Windows/macOS/Linux and lets the dashboard
-            # restart the listener without waiting for TIME_WAIT to expire.
             self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             self.server.bind((self.ip, self.port))
             self.server.listen()
@@ -126,9 +127,6 @@ class Server:
 
     def _configure_udp_socket(self, sock: socket.socket) -> None:
         """Bind the IPv4 discovery socket with OS-appropriate reuse semantics."""
-        # On Windows and macOS SO_REUSEADDR on UDP lets a second process share
-        # the discovery port and split probes; leave it exclusive there (UDP
-        # has no TIME_WAIT, so rebinding after shutdown is immediate).
         if sys.platform.startswith("linux"):
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(("0.0.0.0", self.discovery_port))
@@ -169,6 +167,8 @@ class Server:
 
     def client_connection(self) -> None:
         """Accept loop to be run in a dedicated background thread."""
+        if self.server is None:
+            return
         try:
             while not self._stop_event.is_set():
                 try:
@@ -211,8 +211,12 @@ class Server:
         data = hello["data"]
         if data.get("version") != config.PROTOCOL_VERSION:
             raise protocol.ProtocolError("Versione client non supportata", "bad_version")
-        client_ephem = crypto.b64decode(data["ephemeral_key"])
-        client_nonce = crypto.b64decode(data["nonce"])
+        ephem_b64 = data.get("ephemeral_key")
+        nonce_b64 = data.get("nonce")
+        if not isinstance(ephem_b64, str) or not isinstance(nonce_b64, str):
+            raise protocol.ProtocolError("Parametri ECDH mancanti o non validi", "bad_handshake")
+        client_ephem = crypto.b64decode(ephem_b64)
+        client_nonce = crypto.b64decode(nonce_b64)
         if len(client_ephem) != 32 or len(client_nonce) != 16:
             raise protocol.ProtocolError("Parametri ECDH non validi", "bad_handshake")
 
@@ -233,7 +237,7 @@ class Server:
         token = auth_data.get("token", "")
         proof = auth_data.get("proof", "")
         expected = self.session_manager.channel_proof(token, transcript)
-        if not crypto.constant_time_equal(proof, expected):
+        if not isinstance(proof, str) or not crypto.constant_time_equal(proof, expected):
             raise protocol.ProtocolError("Prova di canale non valida", "auth_failed")
 
         utente = db.verifica_token_sessione(token)
@@ -278,10 +282,11 @@ class Server:
             while not self._stop_event.is_set():
                 message = channel.recv()
                 now = time.monotonic()
-                last = self.client_last_message.get(conn, 0.0)
-                if now - last < self.rate_limit_seconds:
-                    continue  # flood protection: silently discard
-                self.client_last_message[conn] = now
+                with self.lock:
+                    last = self.client_last_message.get(conn, 0.0)
+                    if now - last < self.rate_limit_seconds:
+                        continue  # flood protection: silently discard
+                    self.client_last_message[conn] = now
 
                 if message["type"] == "chat":
                     outgoing = protocol.make_message(
@@ -296,9 +301,7 @@ class Server:
                 else:
                     raise protocol.ProtocolError("Tipo di messaggio non atteso", "bad_type")
         except protocol.ProtocolError as exc:
-            if exc.code == "disconnected":
-                self._log(f"Disconnessione client: {addr[0]}:{addr[1]}")
-            else:
+            if exc.code != "disconnected":
                 self._log(f"Client {addr[0]}:{addr[1]} rifiutato: {exc} ({exc.code})")
                 try:
                     channel.send(protocol.make_message("error", code=exc.code, message=str(exc)))
@@ -310,11 +313,12 @@ class Server:
             with self.lock:
                 self.client_connected.pop(conn, None)
                 self.client_last_message.pop(conn, None)
+                n_rimasti = len(self.client_connected)
             if client_session is not None:
                 self.broadcast(
                     protocol.make_message(
                         "presence", event="leave", username=client_session.username,
-                        count=len(self.client_connected),
+                        count=n_rimasti,
                     ),
                     sender=conn,
                 )

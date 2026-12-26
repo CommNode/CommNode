@@ -55,7 +55,7 @@ class TestClientGUI(unittest.TestCase):
 
     def tearDown(self):
         try:
-            self.gui.root.destroy()
+            self.gui.on_closing()
         except Exception:
             pass
         self.server.close_server()
@@ -104,7 +104,6 @@ class TestClientGUI(unittest.TestCase):
 
     def test_fingerprint_confirmation_prompt(self):
         with mock.patch("GUI.Client_GUI.messagebox.askyesno", return_value=True):
-            # No mainloop in unit tests: execute scheduled UI callbacks inline.
             self.gui._ui = lambda func, *args, **kwargs: func(*args, **kwargs)
             full = self.identity.fingerprint
             self.assertTrue(self.gui._confirm_fingerprint(full, self.identity.short_fingerprint))
@@ -113,6 +112,7 @@ class TestClientGUI(unittest.TestCase):
     def test_logout_flag(self):
         self.gui.esci_dall_account()
         self.assertTrue(self.gui.logout_richiesto)
+        self.assertTrue(self.gui._closing)
 
 
 if __name__ == "__main__":

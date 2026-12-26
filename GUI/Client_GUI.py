@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import os
 import threading
+from tkinter import messagebox
 from typing import Any, Dict, Optional
 
 import customtkinter as ctk
-from tkinter import messagebox
 
 from Client.Client import Client
-from Core import config
 from GUI.Components import theme, widgets
 
 
@@ -22,6 +21,7 @@ class Client_GUI:
         self.logout_richiesto = False
         self.pinned_fingerprint: Optional[str] = os.getenv("COMMNODE_SERVER_FINGERPRINT") or None
         self._closing = False
+        self._manual_disconnect = False
 
         self.root = ctk.CTk()
         theme.register_root(self.root)
@@ -47,6 +47,8 @@ class Client_GUI:
 
     def _cancel_all_after(self) -> None:
         try:
+            if not self.root.winfo_exists():
+                return
             for after_id in self.root.tk.call("after", "info"):
                 try:
                     self.root.after_cancel(after_id)
@@ -66,7 +68,6 @@ class Client_GUI:
         p = theme.get_palette()
         self.root.configure(fg_color=p["bg"])
 
-        # --- Header ---
         header = ctk.CTkFrame(self.root, fg_color=p["surface"], corner_radius=0, height=64)
         header.pack(fill="x")
         header.pack_propagate(False)
@@ -91,7 +92,6 @@ class Client_GUI:
         )
         self._theme_btn.pack(side="right")
 
-        # --- Connection bar ---
         bar = widgets.AppCard(self.root, padding=theme.PAD_MD)
         bar.pack(fill="x", padx=theme.PAD_LG, pady=(theme.PAD_MD, 8))
 
@@ -123,7 +123,6 @@ class Client_GUI:
         )
         self.btn_disconnect.pack(side="left")
 
-        # --- Chat area ---
         chat_card = widgets.AppCard(self.root, padding=theme.PAD_SM)
         chat_card.pack(fill="both", expand=True, padx=theme.PAD_LG, pady=8)
 
@@ -133,7 +132,6 @@ class Client_GUI:
         )
         self.chat_area.pack(fill="both", expand=True, padx=6, pady=6)
 
-        # --- Input bar ---
         input_bar = ctk.CTkFrame(self.root, fg_color=p["bg"], height=60)
         input_bar.pack(fill="x", padx=theme.PAD_LG, pady=(0, 6))
         input_bar.pack_propagate(False)
@@ -152,7 +150,6 @@ class Client_GUI:
         )
         self.btn_send.pack(side="right")
 
-        # --- Footer ---
         footer = ctk.CTkFrame(self.root, fg_color=p["bg"], height=44)
         footer.pack(fill="x", padx=theme.PAD_LG, pady=(0, 12))
         footer.pack_propagate(False)
@@ -170,6 +167,8 @@ class Client_GUI:
         ).pack(side="right")
 
     def _toggle_theme(self) -> None:
+        if self._closing:
+            return
         mode = theme.toggle_appearance()
         self._theme_btn.configure(text="☾" if mode == "dark" else "☀")
         self.root.configure(fg_color=theme.get_palette()["bg"])
@@ -178,8 +177,6 @@ class Client_GUI:
             "Il tema sarà applicato a tutte le finestre al prossimo avvio.",
             kind="info", duration_ms=2200,
         )
-
-    # --- Thread-safe UI helpers -------------------------------------------
 
     def _ui(self, func, *args, **kwargs) -> None:
         if self._closing:
@@ -193,9 +190,11 @@ class Client_GUI:
             return
         widgets.ChatBubble(
             self.chat_area, text=text, side=side, sender=sender, timestamp=timestamp
-        ).pack(anchor="e" if side == "own" else ("center" if side == "system" else "w"),
-               fill="x" if side != "system" else None,
-               padx=8, pady=(4, 8))
+        ).pack(
+            anchor="e" if side == "own" else ("center" if side == "system" else "w"),
+            fill="x" if side != "system" else None,
+            padx=8, pady=(4, 8),
+        )
         self.chat_area.update_idletasks()
         self.chat_area._parent_canvas.yview_moveto(1.0)
 
@@ -217,10 +216,7 @@ class Client_GUI:
         if fingerprint:
             self.lbl_fingerprint.configure(text=f"Identità server: {fingerprint}")
 
-    # --- Server fingerprint TOFU confirmation ------------------------------
-
     def _confirm_fingerprint(self, full: str, short: str) -> bool:
-        """Called from the network thread: schedule modal prompt on UI thread."""
         if self._closing:
             return False
         done = threading.Event()
@@ -236,22 +232,24 @@ class Client_GUI:
                 "Verifica questa impronta con l'amministratore prima di procedere.\n"
                 "Confermi di fidarti di questo server?"
             )
-            answer["ok"] = messagebox.askyesno("Verifica identità server", msg)
+            answer["ok"] = messagebox.askyesno("Verifica identità server", msg, parent=self.root)
             if answer["ok"] and not self._closing:
                 self.pinned_fingerprint = full
+                self.client.expected_fingerprint = full
                 self._ui(self.lbl_fingerprint.configure, text=f"Identità server: {short}")
             done.set()
 
         self._ui(prompt)
-        done.wait(timeout=180)
-        return answer["ok"]
-
-    # --- Connection lifecycle ----------------------------------------------
+        while not done.is_set() and not self._closing:
+            done.wait(timeout=0.2)
+        return answer["ok"] if not self._closing else False
 
     def connessione_automatica(self) -> None:
+        if self._closing:
+            return
         ip_manuale = self.entry_ip.get().strip() or None
-        self.btn_connect.configure(text="Connessione...")
-        self.btn_connect.configure(state="disabled")
+        self._manual_disconnect = False
+        self.btn_connect.configure(text="Connessione...", state="disabled")
         threading.Thread(
             target=self._connetti_thread, args=(ip_manuale,), daemon=True
         ).start()
@@ -286,11 +284,15 @@ class Client_GUI:
             self._ui(self._set_connected, False)
 
     def disconnetti_manuale(self) -> None:
+        self._manual_disconnect = True
         self.client.disconnect("Disconnesso dal server")
         self._set_connected(False)
         self._append_bubble("Disconnesso dal server", side="system")
 
     def _on_disconnect(self, reason: str) -> None:
+        if self._manual_disconnect:
+            self._manual_disconnect = False
+            return
         self._ui(self._set_connected, False)
         self._ui(self._append_bubble, f"{reason}", side="system")
 
@@ -315,8 +317,6 @@ class Client_GUI:
                 self._ui(self._append_bubble, f"{who} ha lasciato la chat", side="system")
         elif msg_type == "error":
             self._ui(self._append_bubble, f"Errore server: {data.get('message', '')}", side="system")
-
-    # --- Messaging ---------------------------------------------------------
 
     def send_message(self) -> None:
         text = self.entry_msg.get().strip()
@@ -343,7 +343,9 @@ class Client_GUI:
             pass
         self._cancel_all_after()
         try:
-            self.root.destroy()
+            if self.root.winfo_exists():
+                self.root.quit()
+                self.root.destroy()
         except Exception:
             pass
 

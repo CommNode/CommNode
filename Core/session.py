@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import os
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -40,12 +41,11 @@ class ServerIdentity:
                 raise IdentityError(f"Chiave di identità non valida: {path}")
             try:
                 return cls(crypto.load_ed25519_private(raw))
-            except ValueError as exc:
+            except crypto.CryptoError as exc:
                 raise IdentityError(f"Chiave di identità corrotta: {path}") from exc
 
         private, public = crypto.generate_ed25519_keypair()
         raw = crypto.serialize_ed25519_private(private)
-        # O_EXCL + 0600 prevents a concurrent process from loading a half-written key.
         try:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
@@ -54,8 +54,6 @@ class ServerIdentity:
             os.write(fd, raw)
         finally:
             os.close(fd)
-        # POSIX enforces owner-only access; Windows relies on the user profile's
-        # NTFS ACLs because os.chmod only toggles the read-only flag there.
         if os.name != "nt":
             try:
                 os.chmod(path, 0o600)
@@ -76,16 +74,29 @@ class ServerIdentity:
 class SessionManager:
     """Issue, verify and revoke stateless HMAC-SHA256 signed session tokens."""
 
-    def __init__(self, identity: ServerIdentity, ttl_seconds: int = config.SESSION_TTL_SECONDS) -> None:
+    def __init__(self, identity: ServerIdentity, ttl_seconds: Optional[int] = None) -> None:
         self._key = identity.hmac_key(b"session-token-v1")
-        self.ttl_seconds = ttl_seconds
-        self._revoked: set[str] = set()
+        self.ttl_seconds = config.get_session_ttl_seconds() if ttl_seconds is None else ttl_seconds
+        self._lock = threading.Lock()
+        self._revoked: Dict[str, int] = {}  # jti -> exp timestamp
+
+    def _purge_expired_revocations(self, now: int) -> None:
+        expired = [jti for jti, exp in self._revoked.items() if exp < now]
+        for jti in expired:
+            del self._revoked[jti]
 
     def issue(self, user_id: int, username: str, role: str) -> Dict[str, object]:
+        if isinstance(user_id, bool) or not isinstance(user_id, int) or user_id <= 0:
+            raise ValueError("user_id non valido")
+        if not isinstance(username, str) or not username.strip():
+            raise ValueError("username non valido")
+        if role not in config.RUOLI_VALIDI:
+            raise ValueError("ruolo non valido")
+
         now = int(time.time())
         payload = {
-            "uid": int(user_id),
-            "u": username,
+            "uid": user_id,
+            "u": username.strip(),
             "r": role,
             "iat": now,
             "exp": now + self.ttl_seconds,
@@ -110,28 +121,44 @@ class SessionManager:
             return None
         if not isinstance(payload, dict):
             return None
-        if payload.get("jti") in self._revoked:
-            return None
+
+        now = int(time.time())
+        jti = payload.get("jti")
         exp = payload.get("exp")
-        if not isinstance(exp, int) or exp < int(time.time()):
+        uid = payload.get("uid")
+        user = payload.get("u")
+        role = payload.get("r")
+
+        if not isinstance(jti, str) or not jti:
             return None
-        if payload.get("r") not in config.RUOLI_VALIDI:
+        if isinstance(exp, bool) or not isinstance(exp, int) or exp < now:
             return None
+        if isinstance(uid, bool) or not isinstance(uid, int) or uid <= 0:
+            return None
+        if not isinstance(user, str) or not user.strip():
+            return None
+        if role not in config.RUOLI_VALIDI:
+            return None
+
+        with self._lock:
+            self._purge_expired_revocations(now)
+            if jti in self._revoked:
+                return None
+
         return payload
 
     def revoke(self, token: str) -> None:
         payload = self.verify(token)
-        if payload and isinstance(payload.get("jti"), str):
-            self._revoked.add(payload["jti"])
+        if payload:
+            jti = payload.get("jti")
+            exp = payload.get("exp")
+            if isinstance(jti, str) and isinstance(exp, int):
+                with self._lock:
+                    self._revoked[jti] = exp
 
     @staticmethod
     def channel_proof(token: str, transcript: bytes) -> str:
-        """Bind a session token to one encrypted handshake (computable by both peers).
-
-        HMAC-SHA256 uses the token itself as the key and the canonical handshake
-        transcript as the message, so a token cannot be transplanted onto a
-        different ECDH channel without breaking the proof.
-        """
+        """Bind a session token to one encrypted handshake (computable by both peers)."""
         if not isinstance(token, str) or not token:
             return ""
         return crypto.hmac_sign(

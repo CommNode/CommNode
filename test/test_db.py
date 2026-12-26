@@ -40,11 +40,9 @@ class DBTestCase(unittest.TestCase):
             self.assertEqual(os.stat(self.db_path).st_mode & 0o777, 0o600)
 
     def test_chmod_is_skipped_on_windows(self):
-        fake_os = mock.Mock(wraps=os)
-        fake_os.name = "nt"
-        with mock.patch.object(db, "os", fake_os):
+        with mock.patch("os.name", "nt"), mock.patch("os.chmod") as mocked_chmod:
             db.init_db()
-            fake_os.chmod.assert_not_called()
+            mocked_chmod.assert_not_called()
 
     def test_registration_policy_and_duplicates(self):
         self.assertTrue(db.registra_utente("alice", "V3ry$tr0ng!Pass", "client")["successo"])
@@ -61,9 +59,17 @@ class DBTestCase(unittest.TestCase):
         result = db.verifica_login("alice", "V3ry$tr0ng!Pass", "127.0.0.1")
         self.assertTrue(result["successo"])
         self.assertEqual(result["ruolo"], "client")
-        payload = db.get_session_manager().verify(result["token"])
+        manager = db.get_session_manager()
+        self.assertIsNotNone(manager)
+        assert manager is not None
+        payload = manager.verify(result["token"])
+        self.assertIsNotNone(payload)
+        assert payload is not None
         self.assertEqual(payload["u"], "alice")
-        self.assertEqual(db.verifica_token_sessione(result["token"])["username"], "alice")
+        session_info = db.verifica_token_sessione(result["token"])
+        self.assertIsNotNone(session_info)
+        assert session_info is not None
+        self.assertEqual(session_info["username"], "alice")
         logs = db.ottieni_log_accessi()
         self.assertEqual(logs[0][5], 1)
 

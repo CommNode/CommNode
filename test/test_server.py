@@ -11,6 +11,7 @@ from unittest import mock
 
 from Core import config, crypto, protocol, session as session_mod
 from DB import connection as db
+from Server import Server as server_module
 from Server.Server import Server
 
 
@@ -46,13 +47,19 @@ class TestServer(unittest.TestCase):
             identity=self.identity, session_manager=self.manager,
         )
         self.server.initialize_server()
+        assert self.server.server is not None
         self.port = self.server.server.getsockname()[1]
         self.accept_thread = threading.Thread(target=self.server.client_connection, daemon=True)
         self.accept_thread.start()
 
     def tearDown(self):
-        self.server.close_server()
-        self.accept_thread.join(timeout=2)
+        if self.server is not None:
+            try:
+                self.server.close_server()
+            except Exception:
+                pass
+        if self.accept_thread and self.accept_thread.is_alive():
+            self.accept_thread.join(timeout=2)
         db.set_session_manager(None)
         self._env_patch.stop()
         self._tmp.cleanup()
@@ -130,7 +137,6 @@ class TestServer(unittest.TestCase):
         try:
             self.assertEqual(ok_a["type"], "auth_ok")
             self.assertEqual(ok_b["type"], "auth_ok")
-            # Presence join notification reaches Alice.
             join = ch_a.recv()
             self.assertEqual(join["type"], "presence")
             self.assertEqual(join["data"]["event"], "join")
@@ -142,8 +148,8 @@ class TestServer(unittest.TestCase):
             self.assertEqual(received["data"]["sender"], "alice")
             self.assertEqual(received["data"]["text"], "Ciao 🔐")
 
-            # Rapid second message is dropped by the rate limiter.
             ch_a.send(protocol.make_message("chat", sender="alice", text="troppo veloce"))
+            assert ch_b.sock is not None
             ch_b.sock.settimeout(0.4)
             with self.assertRaises((socket.timeout, protocol.ProtocolError)):
                 ch_b.recv()
@@ -160,15 +166,12 @@ class TestServer(unittest.TestCase):
             sock_b.close()
 
     def test_udp_socket_binds_ipv4_any_address(self):
-        self.assertIsNotNone(self.server.udp_sock)
+        assert self.server.udp_sock is not None
         self.assertEqual(self.server.udp_sock.family, socket.AF_INET)
         self.assertEqual(self.server.udp_sock.getsockname()[0], "0.0.0.0")
         self.assertEqual(self.server.udp_sock.getsockname()[1], self.server.discovery_port)
 
     def test_udp_reuseaddr_only_on_linux(self):
-        from unittest import mock
-        from Server import Server as server_module
-
         for platform, expected in (("linux", True), ("darwin", False), ("win32", False)):
             with self.subTest(platform=platform), \
                  mock.patch.object(server_module.sys, "platform", platform):

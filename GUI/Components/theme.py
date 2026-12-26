@@ -34,6 +34,7 @@ def _detect_fonts() -> tuple[str, str]:
 FONT_FAMILY, FONT_MONO = _detect_fonts()
 
 _LIVE_ROOTS: "weakref.WeakSet[tk.Misc]" = weakref.WeakSet()
+_DPI_CONFIGURED = False
 
 
 def _is_live_root(root) -> bool:
@@ -73,8 +74,10 @@ def _ensure_default_root() -> None:
 
 def _enable_windows_dpi_awareness() -> None:
     """Avoid blurry widgets and scaled geometry on high-DPI Windows displays."""
-    if sys.platform != "win32":
+    global _DPI_CONFIGURED
+    if _DPI_CONFIGURED or sys.platform != "win32":
         return
+    _DPI_CONFIGURED = True
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except (AttributeError, OSError):
@@ -82,6 +85,7 @@ def _enable_windows_dpi_awareness() -> None:
             ctypes.windll.user32.SetProcessDPIAware()
         except (AttributeError, OSError):
             pass
+
 
 RADIUS_CARD = 16
 RADIUS_INPUT = 10
