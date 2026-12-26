@@ -23,19 +23,22 @@ class AuthApp:
         self.root.minsize(440, 600)
         self.root.resizable(False, False)
         self.root.protocol("WM_DELETE_WINDOW", self._safe_destroy)
-        self._center_window()
 
         self.session: Optional[Dict[str, object]] = None
         self._ip_client = get_local_ip()
         self._content: Optional[ctk.CTkFrame] = None
         self._error_label: Optional[ctk.CTkLabel] = None
+        self._current_screen: str = "iniziale"
         self._closing = False
 
+        self._center_window()
         self._build_shell()
         self.mostra_schermata_iniziale()
 
     def _cancel_all_after(self) -> None:
         try:
+            if not self.root.winfo_exists():
+                return
             for after_id in self.root.tk.call("after", "info"):
                 try:
                     self.root.after_cancel(after_id)
@@ -54,12 +57,25 @@ class AuthApp:
         except Exception:
             pass
 
+    def _finish_login_close(self) -> None:
+        if not self._closing:
+            self._safe_destroy()
+
+    def _resize_and_center(self, w: int, h: int) -> None:
+        if self._closing:
+            return
+        try:
+            if not self.root.winfo_exists():
+                return
+            self.root.update_idletasks()
+            x = max(0, (self.root.winfo_screenwidth() - w) // 2)
+            y = max(0, (self.root.winfo_screenheight() - h) // 2)
+            self.root.geometry(f"{w}x{h}+{x}+{y}")
+        except Exception:
+            pass
+
     def _center_window(self) -> None:
-        self.root.update_idletasks()
-        w, h = 480, 640
-        x = max(0, (self.root.winfo_screenwidth() - w) // 2)
-        y = max(0, (self.root.winfo_screenheight() - h) // 2)
-        self.root.geometry(f"{w}x{h}+{x}+{y}")
+        self._resize_and_center(480, 640)
 
     def _build_shell(self) -> None:
         p = theme.get_palette()
@@ -96,11 +112,12 @@ class AuthApp:
         ).pack(pady=(0, 14))
 
     def _toggle_theme(self) -> None:
+        if self._closing:
+            return
         new_mode = theme.toggle_appearance()
         self._theme_btn.configure(text="☾ Scuro" if new_mode == "dark" else "☀ Chiaro")
         self.root.configure(fg_color=theme.get_palette()["bg"])
-        current = getattr(self, "_current_screen", "iniziale")
-        method = getattr(self, f"mostra_schermata_{current}", self.mostra_schermata_iniziale)
+        method = getattr(self, f"mostra_schermata_{self._current_screen}", self.mostra_schermata_iniziale)
         method()
 
     def _clear_content(self) -> None:
@@ -122,8 +139,11 @@ class AuthApp:
     # --- Screen 1: Welcome -------------------------------------------------
 
     def mostra_schermata_iniziale(self) -> None:
+        if self._closing:
+            return
         self._current_screen = "iniziale"
         self._clear_content()
+        self._resize_and_center(480, 640)
         p = theme.get_palette()
 
         card = widgets.AppCard(self._content, padding=theme.PAD_LG)
@@ -160,41 +180,47 @@ class AuthApp:
     # --- Screen 2: Login ---------------------------------------------------
 
     def mostra_schermata_login(self, prefill_username: str = "") -> None:
+        if self._closing:
+            return
         self._current_screen = "login"
         self._clear_content()
+        self._resize_and_center(480, 640)
         p = theme.get_palette()
 
         card = widgets.AppCard(self._content)
         card.pack(fill="both", expand=True, pady=12)
 
+        inner = ctk.CTkFrame(card, fg_color="transparent")
+        inner.pack(fill="both", expand=True, padx=22, pady=18)
+
         ctk.CTkLabel(
-            card, text="Accesso Utente", font=theme.font(22, "bold"),
+            inner, text="Accesso Utente", font=theme.font(22, "bold"),
             text_color=p["text"], anchor="w",
         ).pack(anchor="w", pady=(6, 4))
         ctk.CTkLabel(
-            card, text="Inserisci le credenziali per continuare",
+            inner, text="Inserisci le credenziali per continuare",
             font=theme.font(12), text_color=p["text_muted"], anchor="w",
         ).pack(anchor="w", pady=(0, 24))
 
-        self.login_user = widgets.LabeledEntry(card, "Username", "Il tuo username")
+        self.login_user = widgets.LabeledEntry(inner, "Username", "Il tuo username")
         self.login_user.pack(fill="x", pady=(0, 14))
         if prefill_username:
             self.login_user.set(prefill_username)
 
         self.login_pass = widgets.LabeledEntry(
-            card, "Password", "Inserisci la password", secret=True
+            inner, "Password", "Inserisci la password", secret=True
         )
         self.login_pass.pack(fill="x", pady=(0, 6))
         self.login_pass.entry.bind("<Return>", lambda _e: self.esegui_login())
 
-        self._add_error_label(card)
+        self._add_error_label(inner)
         self._error_label.pack(fill="x", pady=(8, 12))
 
         widgets.ActionButton(
-            card, text="Accedi", command=self.esegui_login, height=46,
+            inner, text="Accedi", command=self.esegui_login, height=46,
         ).pack(fill="x", pady=(4, 10))
         widgets.ActionButton(
-            card, text="Indietro", variant="ghost",
+            inner, text="Indietro", variant="ghost",
             command=self.mostra_schermata_iniziale, height=38,
         ).pack(fill="x")
         self.login_user.focus()
@@ -229,48 +255,54 @@ class AuthApp:
             f"Benvenuto, {risultato['username']}!",
             kind="success", duration_ms=400,
         )
-        self.root.after(450, self._safe_destroy)
+        self.root.after(450, self._finish_login_close)
 
     # --- Screen 3: Registration --------------------------------------------
 
     def mostra_schermata_registrazione(self) -> None:
+        if self._closing:
+            return
         self._current_screen = "registrazione"
         self._clear_content()
+        self._resize_and_center(500, 760)
         p = theme.get_palette()
 
         card = widgets.AppCard(self._content)
         card.pack(fill="both", expand=True, pady=10)
 
+        inner = ctk.CTkFrame(card, fg_color="transparent")
+        inner.pack(fill="both", expand=True, padx=22, pady=18)
+
         ctk.CTkLabel(
-            card, text="Nuovo Account", font=theme.font(22, "bold"),
+            inner, text="Nuovo Account", font=theme.font(22, "bold"),
             text_color=p["text"], anchor="w",
-        ).pack(anchor="w", pady=(4, 2))
+        ).pack(anchor="w", pady=(0, 2))
         ctk.CTkLabel(
-            card, text=f"Minimo {config.MIN_PASSWORD_LENGTH} caratteri, maiuscola, minuscola, cifra e simbolo",
+            inner, text=f"Minimo {config.MIN_PASSWORD_LENGTH} caratteri, maiuscola, minuscola, cifra e simbolo",
             font=theme.font(11), text_color=p["text_muted"], anchor="w",
         ).pack(anchor="w", pady=(0, 14))
 
-        self.reg_user = widgets.LabeledEntry(card, "Username", "3–32 caratteri alfanumerici")
+        self.reg_user = widgets.LabeledEntry(inner, "Username", "3–32 caratteri alfanumerici")
         self.reg_user.pack(fill="x", pady=(0, 8))
         self.reg_pass = widgets.LabeledEntry(
-            card, "Password", "Scegli una password robusta", secret=True,
+            inner, "Password", "Scegli una password robusta", secret=True,
             on_change=self._update_strength,
         )
         self.reg_pass.pack(fill="x", pady=(0, 2))
-        self.strength = widgets.StrengthMeter(card)
+        self.strength = widgets.StrengthMeter(inner)
         self.strength.pack(fill="x", pady=(0, 8))
         self.reg_confirm = widgets.LabeledEntry(
-            card, "Conferma Password", "Ripeti la password", secret=True
+            inner, "Conferma Password", "Ripeti la password", secret=True
         )
         self.reg_confirm.pack(fill="x", pady=(0, 12))
 
         ctk.CTkLabel(
-            card, text="Ruolo", font=theme.font(12, "bold"),
+            inner, text="Ruolo", font=theme.font(12, "bold"),
             text_color=p["text_muted"], anchor="w",
         ).pack(anchor="w")
         self.ruolo_var = ctk.StringVar(value="client")
         ctk.CTkSegmentedButton(
-            card,
+            inner,
             values=["Client", "Amministratore"],
             variable=self.ruolo_var,
             command=lambda _v: self._aggiorna_posti_admin(),
@@ -283,20 +315,20 @@ class AuthApp:
             height=36,
         ).pack(fill="x", pady=(6, 4))
         self.lbl_posti_admin = ctk.CTkLabel(
-            card, text="", font=theme.font(10),
+            inner, text="", font=theme.font(10),
             text_color=p["text_muted"], anchor="w",
         )
         self.lbl_posti_admin.pack(anchor="w")
         self._aggiorna_posti_admin()
 
-        self._add_error_label(card)
-        self._error_label.pack(fill="x", pady=(8, 6))
+        self._add_error_label(inner)
+        self._error_label.pack(fill="x", pady=(6, 8))
 
         widgets.ActionButton(
-            card, text="Registrati", command=self.esegui_registrazione, height=44,
+            inner, text="Registrati", command=self.esegui_registrazione, height=44,
         ).pack(fill="x", pady=(2, 8))
         widgets.ActionButton(
-            card, text="Indietro", variant="ghost",
+            inner, text="Indietro", variant="ghost",
             command=self.mostra_schermata_iniziale, height=36,
         ).pack(fill="x")
         self.reg_user.focus()
@@ -311,6 +343,8 @@ class AuthApp:
         self.strength.update(value)
 
     def esegui_registrazione(self) -> None:
+        if self._closing:
+            return
         username = self.reg_user.get()
         password = self.reg_pass.get()
         conferma = self.reg_confirm.get()
@@ -362,5 +396,6 @@ class AuthApp:
 
 
 if __name__ == "__main__":
+    db.init_db()
     theme.apply_appearance()
     AuthApp().run()

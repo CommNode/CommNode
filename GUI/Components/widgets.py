@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as _dt
 import logging
 import queue
+import tkinter as tk
 from typing import Callable, Optional
 
 import customtkinter as ctk
@@ -242,7 +243,8 @@ class ChatBubble(ctk.CTkFrame):
             ).pack(padx=14, pady=5)
             return
 
-        header = f"{sender}  ·  {_dt.datetime.fromtimestamp(timestamp or _dt.datetime.now().timestamp()).strftime('%H:%M')}"
+        ts_val = timestamp if timestamp is not None else _dt.datetime.now().timestamp()
+        header = f"{sender}  ·  {_dt.datetime.fromtimestamp(ts_val).strftime('%H:%M')}"
         ctk.CTkLabel(
             self, text=header, font=theme.font(10, "bold"),
             text_color=palette["info"] if is_own else palette["text_muted"],
@@ -266,41 +268,53 @@ class ToolTip:
         widget.bind("<Enter>", self._schedule, add="+")
         widget.bind("<Leave>", self._cancel, add="+")
         widget.bind("<ButtonPress>", self._cancel, add="+")
+        widget.bind("<Destroy>", self._on_destroy, add="+")
 
     def _schedule(self, _event=None):
         self._cancel()
-        self._after_id = self.widget.after(self.delay_ms, self._show)
+        try:
+            self._after_id = self.widget.after(self.delay_ms, self._show)
+        except tk.TclError:
+            self._after_id = None
 
     def _show(self):
         self._after_id = None
         if self._window or not self.text.strip():
             return
-        x = self.widget.winfo_rootx() + 12
-        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
-        win = ctk.CTkToplevel(self.widget)
-        win.wm_overrideredirect(True)
-        win.wm_geometry(f"+{x}+{y}")
-        palette = theme.get_palette()
-        ctk.CTkLabel(
-            win, text=self.text, font=theme.font(11),
-            fg_color=palette["tooltip_bg"], text_color="#F8FAFC",
-            corner_radius=8, padx=10, pady=6,
-        ).pack()
-        self._window = win
+        try:
+            if not self.widget.winfo_exists():
+                return
+            x = self.widget.winfo_rootx() + 12
+            y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
+            win = ctk.CTkToplevel(self.widget)
+            win.wm_overrideredirect(True)
+            win.wm_geometry(f"+{x}+{y}")
+            palette = theme.get_palette()
+            ctk.CTkLabel(
+                win, text=self.text, font=theme.font(11),
+                fg_color=palette["tooltip_bg"], text_color="#F8FAFC",
+                corner_radius=8, padx=10, pady=6,
+            ).pack()
+            self._window = win
+        except tk.TclError:
+            self._window = None
 
     def _cancel(self, _event=None):
         if self._after_id:
             try:
                 self.widget.after_cancel(self._after_id)
-            except Exception:
+            except tk.TclError:
                 pass
             self._after_id = None
         if self._window:
             try:
                 self._window.destroy()
-            except Exception:
+            except tk.TclError:
                 pass
             self._window = None
+
+    def _on_destroy(self, _event=None):
+        self._cancel()
 
 
 class Toast(ctk.CTkToplevel):
@@ -315,7 +329,10 @@ class Toast(ctk.CTkToplevel):
             "warning": palette["warning"],
         }.get(kind, palette["info"])
         self.wm_overrideredirect(True)
-        self.wm_attributes("-topmost", True)
+        try:
+            self.wm_attributes("-topmost", True)
+        except tk.TclError:
+            pass
         self.configure(fg_color=palette["surface"])
 
         frame = ctk.CTkFrame(
@@ -335,8 +352,17 @@ class Toast(ctk.CTkToplevel):
         self.update_idletasks()
         w, h = 340, self.winfo_reqheight()
         screen_w, screen_h = self.winfo_screenwidth(), self.winfo_screenheight()
-        self.geometry(f"{w}x{h}+{screen_w - w - 24}+{screen_h - h - 24}")
-        self.after(duration_ms, self.destroy)
+        pos_x = max(24, screen_w - w - 24)
+        pos_y = max(24, screen_h - h - 24)
+        self.geometry(f"{w}x{h}+{pos_x}+{pos_y}")
+        self.after(duration_ms, self._safe_destroy)
+
+    def _safe_destroy(self) -> None:
+        try:
+            if self.winfo_exists():
+                self.destroy()
+        except tk.TclError:
+            pass
 
 
 class UIDispatcher:
@@ -373,8 +399,9 @@ class UIDispatcher:
             except Exception as exc:
                 logger.warning("Errore nella callback UI: %s", exc)
         try:
-            self._after_id = self._root.after(self._interval_ms, self._poll)
-        except Exception:
+            if self._running and self._root.winfo_exists():
+                self._after_id = self._root.after(self._interval_ms, self._poll)
+        except tk.TclError:
             self._running = False
 
     def stop(self) -> None:
@@ -382,7 +409,7 @@ class UIDispatcher:
         if self._after_id is not None:
             try:
                 self._root.after_cancel(self._after_id)
-            except Exception:
+            except tk.TclError:
                 pass
             self._after_id = None
 

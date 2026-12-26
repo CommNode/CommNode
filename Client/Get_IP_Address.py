@@ -1,5 +1,6 @@
 import socket
 
+
 def get_local_ip() -> str:
     """Resolve the local LAN IP without sending any packet.
 
@@ -10,10 +11,15 @@ def get_local_ip() -> str:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         try:
             sock.connect(("192.0.2.1", 80))
-            return sock.getsockname()[0]
+            ip = sock.getsockname()[0]
+            if ip:
+                return ip
         except OSError:
             pass
     try:
-        return socket.gethostbyname(socket.gethostname())
+        ip = socket.gethostbyname(socket.gethostname())
+        if ip:
+            return ip
     except OSError:
-        return "127.0.0.1"
+        pass
+    return "127.0.0.1"

@@ -20,8 +20,6 @@ DISCOVER_MAGIC = b"COMMNODE_DISCOVER_V1"
 # --- Directories and files -------------------------------------------------
 
 if getattr(sys, "frozen", False):
-    # PyInstaller / compiled executable: executable directory (not used as the
-    # default data dir on Windows/macOS, where it may be read-only).
     BASE_DIR = Path(sys.executable).resolve().parent
 else:
     BASE_DIR = Path(__file__).resolve().parent.parent
@@ -30,9 +28,9 @@ else:
 def get_default_data_dir() -> Path:
     """Return the OS-appropriate default directory for persistent data.
 
-    * Windows: ``%LOCALAPPDATA%\\CommNode`` (or ``~/AppData/Local/CommNode``)
-    * macOS: ``~/Library/Application Support/CommNode``
-    * Linux / other Unix: ``BASE_DIR/DB`` (preserves 0.0.x/1.0.0 layouts and
+    - Windows: ``%LOCALAPPDATA%\\CommNode`` (or ``~/AppData/Local/CommNode``)
+    - macOS: ``~/Library/Application Support/CommNode``
+    - Linux / other Unix: ``BASE_DIR/DB`` (preserves 0.0.x/1.0.0 layouts and
       Docker deployments that set ``COMMNODE_DATA_DIR`` explicitly)
     """
     if sys.platform == "win32":
@@ -81,14 +79,35 @@ def _env_float(name: str, default: float, minimum: float, maximum: float) -> flo
     return max(minimum, min(maximum, value))
 
 
-TCP_PORT = _env_int("COMMNODE_TCP_PORT", 5000, 1, 65535)
-DISCOVERY_PORT = _env_int("COMMNODE_DISCOVERY_PORT", 5001, 1, 65535)
-SERVER_BIND_IP = os.getenv("COMMNODE_BIND_IP", "0.0.0.0")
+def get_tcp_port() -> int:
+    return _env_int("COMMNODE_TCP_PORT", 5000, 1, 65535)
+
+
+def get_discovery_port() -> int:
+    return _env_int("COMMNODE_DISCOVERY_PORT", 5001, 1, 65535)
+
+
+def get_bind_ip() -> str:
+    return os.getenv("COMMNODE_BIND_IP", "0.0.0.0")
+
+
+def get_rate_limit_seconds() -> float:
+    return _env_float("COMMNODE_RATE_LIMIT", 0.5, 0.0, 60.0)
+
+
+def get_channel_timeout_seconds() -> float:
+    return _env_float("COMMNODE_CHANNEL_TIMEOUT", 10.0, 0.1, 300.0)
+
+
+TCP_PORT = get_tcp_port()
+DISCOVERY_PORT = get_discovery_port()
+SERVER_BIND_IP = get_bind_ip()
 
 MAX_FRAME_BYTES = 64 * 1024       # Maximum size of one encrypted frame on the wire
 MAX_MESSAGE_BYTES = 16 * 1024     # Maximum size of one serialized JSON envelope
 MAX_CHAT_TEXT_LEN = 4096          # Maximum length of a chat message body
-RATE_LIMIT_SECONDS = _env_float("COMMNODE_RATE_LIMIT", 0.5, 0.0, 60.0)
+RATE_LIMIT_SECONDS = get_rate_limit_seconds()
+CHANNEL_TIMEOUT_SECONDS = get_channel_timeout_seconds()
 
 # --- Authentication and sessions ------------------------------------------
 
@@ -97,9 +116,23 @@ MIN_PASSWORD_LENGTH = 12
 MAX_PASSWORD_LENGTH = 256
 USERNAME_MIN_LENGTH = 3
 USERNAME_MAX_LENGTH = 32
-MAX_LOGIN_ATTEMPTS = _env_int("COMMNODE_MAX_LOGIN_ATTEMPTS", 5, 1, 100)
-LOGIN_LOCKOUT_SECONDS = _env_int("COMMNODE_LOGIN_LOCKOUT", 900, 10, 86400)
-SESSION_TTL_SECONDS = _env_int("COMMNODE_SESSION_TTL", 8 * 3600, 60, 7 * 24 * 3600)
+
+
+def get_max_login_attempts() -> int:
+    return _env_int("COMMNODE_MAX_LOGIN_ATTEMPTS", 5, 1, 100)
+
+
+def get_login_lockout_seconds() -> int:
+    return _env_int("COMMNODE_LOGIN_LOCKOUT", 900, 10, 86400)
+
+
+def get_session_ttl_seconds() -> int:
+    return _env_int("COMMNODE_SESSION_TTL", 8 * 3600, 60, 7 * 24 * 3600)
+
+
+MAX_LOGIN_ATTEMPTS = get_max_login_attempts()
+LOGIN_LOCKOUT_SECONDS = get_login_lockout_seconds()
+SESSION_TTL_SECONDS = get_session_ttl_seconds()
 
 # Argon2id parameters (OWASP recommended baseline: 19 MiB, 2 iterations, 1 lane).
 ARGON2_TIME_COST = 2
