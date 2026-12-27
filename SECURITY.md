@@ -22,7 +22,7 @@ Versions prior to 1.0.0 used plaintext TCP framing and PBKDF2-only password hash
 
 - Failed logins produce a single generic message (`Credenziali non valide`) for unknown users, wrong passwords and banned accounts to prevent user enumeration.
 - After `COMMNODE_MAX_LOGIN_ATTEMPTS` (default 5) failures, both the account and the source IP are temporarily locked for `COMMNODE_LOGIN_LOCKOUT` (default 900 s).
-- Every login attempt is recorded in `log_accessi` with timestamp, username, IP, outcome and reason; security-relevant actions (registration, ban, deletion, hash migration) are recorded in `audit_eventi`.
+- Every login attempt is recorded in `log_accessi` with timestamp, username, IP, outcome and reason; security-relevant actions (registration, ban, deletion, hash migration) are recorded in `audit_eventi`. Deleting a user clears `log_accessi.utente_id` within the same transaction while preserving the historical log entries.
 - Successful login issues a compact HMAC-SHA256 signed **session token** carrying user id, username, role, `jti`, issued-at and expiry (`Core/session.py`). The signing key lives only in `server_identity.key` inside the active data directory (`0600` on Unix, user-profile ACLs on Windows) together with the server Ed25519 identity.
 
 ### Server identity and channel establishment
@@ -38,10 +38,10 @@ Server                                                    Client
   │                                                         │
   │  HKDF-SHA256(salt=transcript, info=context)             │
   │  → directional AES-256-GCM keys                         │
-  ├────────────── encrypted auth (token + proof) ──────────►│
-  │                                         verify proof   │
-  │                                         verify token   │
-  │◄────────────── encrypted auth_ok / error ──────────────┤
+  │◄────────────── encrypted auth (token + proof) ──────────┤
+  │  verify proof                                           │
+  │  verify token                                           │
+  ├────────────── encrypted auth_ok / error ───────────────►│
 ```
 
 - The server's Ed25519 identity key is generated once in the active data directory (`server_identity.key`; `DB/` on Linux, `%LOCALAPPDATA%\CommNode` on Windows, `~/Library/Application Support/CommNode` on macOS). The `hello` message signs `ephemeral_key || nonce` with this key.

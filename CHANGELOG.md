@@ -30,6 +30,13 @@ First stable release. Complete redesign of the GUI, authentication and network p
 - Roles now use `client` / `admin` with at most two active administrators enforced by triggers.
 - Local IP detection uses a documentation-only RFC 5737 address (`192.0.2.1`) with no external packets sent.
 
+### Fixed
+
+- **Auth window initialization and layout (`GUI/Auth_GUI.py`)**: initialized `_closing` before `_center_window()` to prevent startup `AttributeError`, calibrated dynamic sizing (`480x640` for welcome/login and `500x760` for registration) with inner card padding, and ensured clean teardown.
+- **Cross-platform restart (`main.py`)**: switched logout restarts to isolated `subprocess.Popen` sessions across POSIX and Windows.
+- **User deletion foreign key error (`DB/connection.py`)**: set `log_accessi.utente_id` to `NULL` inside the deletion transaction before removing the user row to avoid `sqlite3.IntegrityError` on existing databases.
+- **Test suite alignment (`test/`)**: updated mock patching (`os.name`/`os.chmod`, `ctypes.windll`), teardown handlers, and static type narrowing assertions across the suite.
+
 ### Removed
 
 - Obsolete broken scripts `test/Test_Client.py` and `test/Test_Server.py` (replaced by the integration and end-to-end suite).

@@ -14,11 +14,19 @@ Thank you for considering contributing to CommNode! This project is built with c
 ## Development Setup
 
 ```bash
-git checkout release/1.0.0
+git checkout master
 python -m venv .venv
 ```
 
-Activate the environment (`source .venv/bin/activate` on macOS/Linux, `.venv\Scripts\Activate.ps1` in Windows PowerShell or `.venv\Scripts\activate.bat` in CMD), then:
+Activate the environment:
+
+| Platform | Command |
+| --- | --- |
+| macOS / Linux | `source .venv/bin/activate` |
+| Windows PowerShell | `.venv\Scripts\Activate.ps1` |
+| Windows CMD | `.venv\Scripts\activate.bat` |
+
+Then install the dependencies and start the application:
 
 ```bash
 pip install -r requirements.txt
@@ -48,7 +56,7 @@ When adding a message type or changing a payload, update `Core/protocol.py`, bot
 
 ## Development Process
 
-1. Fork the repository and create a branch from `release/1.0.0` (`git checkout -b feature/my-feature`).
+1. Fork the repository and create a branch from `master` (`git checkout -b feature/my-feature`).
 2. Keep changes minimal and focused; write tests for every new behaviour.
 3. Follow PEP 8, use type hints and document public functions/classes.
 4. Never introduce custom cryptography; use `cryptography` and `argon2-cffi`.
